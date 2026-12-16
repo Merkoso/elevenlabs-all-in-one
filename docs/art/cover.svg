@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="234" viewBox="0 0 960 234" role="img" aria-labelledby="title description" xml:lang="en">
+  <title id="title">The train leaves at six.</title>
+  <desc id="description">Illustration of the spoken line with the departure time highlighted.</desc>
+  <defs>
+    <linearGradient id="slate" x1="0" x2="1" y1="0" y2="0.35">
+      <stop stop-color="#221d41"/>
+      <stop offset="0.6" stop-color="#121528"/>
+      <stop offset="1" stop-color="#102731"/>
+    </linearGradient>
+    <linearGradient id="speech" gradientUnits="userSpaceOnUse" x1="0" x2="720">
+      <stop stop-color="#8f89ff"/>
+      <stop offset=".5" stop-color="#d5c6ff"/>
+      <stop offset="1" stop-color="#a1c9ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="234" rx="22" fill="url(#slate)"/>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#f3f2ff">
+    <path stroke="#b6c4ee" opacity=".42" stroke-width="1.5" d="M36 22v13M48 22v6M60 22v6M72 22v6M84 22v6M96 22v13M108 22v6M120 22v6M132 22v6M144 22v6M156 22v13M168 22v6M180 22v6M192 22v6M204 22v6M216 22v13M228 22v6M240 22v6M252 22v6M264 22v6M276 22v13M288 22v6M300 22v6M312 22v6M324 22v6M336 22v13M348 22v6M360 22v6M372 22v6M384 22v6M396 22v13M408 22v6M420 22v6M432 22v6M444 22v6M456 22v13M468 22v6M480 22v6M492 22v6M504 22v6M516 22v13M528 22v6M540 22v6M552 22v6M564 22v6M576 22v13M588 22v6M600 22v6M612 22v6M624 22v6M636 22v13M648 22v6M660 22v6M672 22v6M684 22v6M696 22v13M708 22v6M720 22v6M732 22v6M744 22v6M756 22v13M768 22v6M780 22v6M792 22v6M804 22v6M816 22v13M828 22v6M840 22v6M852 22v6M864 22v6M876 22v13M888 22v6M900 22v6M912 22v6M924 22v6"/>
+    <rect x="695" y="45" width="233" height="164" rx="8" fill="#72fad0" fill-opacity=".09"/>
+    <path d="M36 153H924" stroke="#bcc3f5" stroke-dasharray="2 5" opacity=".72"/>
+    <g font-size="54" letter-spacing="-1.7">
+      <text x="96.5" y="92">The</text>
+      <path stroke="url(#speech)" stroke-linecap="round" stroke-width="4" d="M38 149v8M44 147v12M50 148v10M56 148v10M63 143v20M69 144v18M75 141v24M81 144v18M87 144v18M93 135v36M100 128v50M106 125v56M112 133v40M118 120v66M124 128v50M130 131v44M137 136v34M143 142v22M149 149v8M155 150v6"/>
+      <text x="272.5" y="92">train</text>
+      <path stroke="url(#speech)" stroke-linecap="round" stroke-width="4" d="M180 149v8M186 147v12M192 146v14M198 143v20M204 139v28M210 143v20M216 141v24M222 147v12M228 150v6M234 151v4M240 146v14M246 136v34M252 119v68M258 124v58M264 111v84M270 108v90M275 126v54M281 121v64M287 131v44M293 120v66M299 134v38M305 131v44M311 136v34M317 135v36M323 143v20M329 146v14M335 143v20M341 144v18M347 148v10M353 146v14M359 148v10M365 150v6"/>
+      <text x="486.5" y="92">leaves</text>
+      <path stroke="url(#speech)" stroke-linecap="round" stroke-width="4" d="M390 151v4M397 150v6M404 148v10M411 147v12M418 148v10M424 149v8M431 144v18M438 140v26M445 134v38M452 123v60M459 116v74M466 120v66M473 127v52M480 132v42M487 125v56M493 119v68M500 123v60M507 132v42M514 135v36M521 141v24M528 142v22M535 144v18M542 140v26M549 142v22M555 147v12M562 148v10M569 147v12M576 149v8M583 151v4"/>
+      <text x="645" y="92">at</text>
+      <path stroke="url(#speech)" stroke-linecap="round" stroke-width="4" d="M608 151v4M614 147v12M619 140v26M625 132v42M631 134v38M636 136v34M642 131v44M648 136v34M654 142v22M659 139v28M665 144v18M671 143v20M676 147v12M682 150v6"/>
+      <text x="813" y="92" fill="#83fed4" font-weight="bold">six.</text>
+      <path stroke="#83fed4" stroke-linecap="round" stroke-width="4" d="M713 151v4M720 149v8M727 147v12M734 142v22M742 143v20M749 139v28M756 138v30M763 142v22M770 127v52M777 123v60M784 132v42M792 116v74M799 113v80M806 121v64M813 128v50M820 124v58M827 132v42M834 140v26M842 146v14M849 148v10M856 150v6M863 147v12M870 141v24M877 144v18M884 143v20M892 146v14M899 148v10M906 149v8M913 150v6"/>
+    </g>
+    <path d="M695 35V212" stroke="#8ffed6" stroke-width="3"/>
+    <path d="M685 20h20v12l-10 10-10-10z" fill="#8ffed6"/>
+  </g>
+</svg>

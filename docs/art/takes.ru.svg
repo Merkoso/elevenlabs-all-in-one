@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="384" viewBox="0 0 960 384" role="img" aria-labelledby="title description" xml:lang="ru">
+  <title id="title">Два варианта второй фразы</title>
+  <desc id="description">На место второго фрагмента с отправлением в шесть встаёт более длинный дубль с отправлением в семь. Аудио в первом и третьем фрагментах остаётся прежним.</desc>
+  <defs>
+    <linearGradient id="slate" x1="0" x2="1" y1="0" y2="0.35">
+      <stop stop-color="#221d41"/>
+      <stop offset="0.6" stop-color="#121528"/>
+      <stop offset="1" stop-color="#102731"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="384" rx="22" fill="url(#slate)"/>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#f3f2ff">
+    <g transform="translate(0 32)">
+      <g fill="#e2dcff" fill-opacity=".08">
+        <rect x="36" width="219" height="128" rx="14"/>
+        <rect x="607" width="249" height="128" rx="14"/>
+      </g>
+      <rect x="267" width="328" height="128" rx="14" fill="#ffd09b" fill-opacity=".08" stroke="#ffd09b" stroke-width="2"/>
+      <g font-size="38" font-weight="bold" fill="#d4d0f9">
+        <text x="146" y="46">01</text>
+        <text x="732" y="46">03</text>
+        <text x="431" y="46" fill="#ffd09b">A · в шесть</text>
+      </g>
+      <path stroke="#ada5ff" stroke-linecap="round" stroke-width="4" d="M54 83v6M60 82v8M66 81v10M72 80v12M78 77v18M84 80v12M89 79v14M95 82v8M101 84v4M107 85v2M113 81v10M119 76v20M125 65v42M131 68v36M137 61v50M143 59v54M148 70v32M154 67v38M160 72v28M166 66v40M172 74v24M178 72v28M184 76v20M190 75v22M196 80v12M202 81v10M207 80v12M213 81v10M219 83v6M225 81v10M231 83v6M237 84v4"/>
+      <path stroke="#ffd09b" stroke-linecap="round" stroke-width="4" d="M287 85v2M292 81v10M298 76v20M303 71v30M308 72v28M314 74v24M319 70v32M324 74v24M329 78v16M335 76v20M340 80v12M345 79v14M351 81v10M356 84v4"/>
+      <path stroke="#ffd09b" stroke-linecap="round" stroke-width="4" d="M371 85v2M378 83v6M386 81v10M393 78v16M400 79v14M407 76v20M415 75v22M422 78v16M429 67v38M436 64v44M444 71v30M451 59v54M458 58v56M465 63v46M473 68v36M480 65v42M487 71v30M494 76v20M502 81v10M509 82v8M516 84v4M523 81v10M531 77v18M538 80v12M545 79v14M552 81v10M560 82v8M567 83v6M574 84v4"/>
+      <path stroke="#ada5ff" stroke-linecap="round" stroke-width="4" d="M627 85v2M634 84v4M642 82v8M649 81v10M657 82v8M664 83v6M672 80v12M679 76v20M686 72v28M694 64v44M701 59v54M709 63v46M716 67v38M724 71v30M731 66v40M738 62v48M746 64v44M753 71v30M761 73v26M768 77v18M776 78v16M783 80v12M790 76v20M798 78v16M805 81v10M813 82v8M820 81v10M828 83v6M835 85v2"/>
+    </g>
+    <path d="M448 175v33m-14-14 14 14 14-14" stroke="#d3cdf6" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <g transform="translate(0 224)">
+      <g fill="#e2dcff" fill-opacity=".08">
+        <rect x="36" width="219" height="128" rx="14"/>
+        <rect x="671" width="249" height="128" rx="14"/>
+      </g>
+      <rect x="267" width="392" height="128" rx="14" fill="#83fed4" fill-opacity=".08" stroke="#83fed4" stroke-width="2"/>
+      <g font-size="38" font-weight="bold" fill="#d4d0f9">
+        <text x="146" y="46">01</text>
+        <text x="796" y="46">03</text>
+        <text x="463" y="46" fill="#83fed4">B · в семь</text>
+      </g>
+      <path stroke="#ada5ff" stroke-linecap="round" stroke-width="4" d="M54 83v6M60 82v8M66 81v10M72 80v12M78 77v18M84 80v12M89 79v14M95 82v8M101 84v4M107 85v2M113 81v10M119 76v20M125 65v42M131 68v36M137 61v50M143 59v54M148 70v32M154 67v38M160 72v28M166 66v40M172 74v24M178 72v28M184 76v20M190 75v22M196 80v12M202 81v10M207 80v12M213 81v10M219 83v6M225 81v10M231 83v6M237 84v4"/>
+      <path stroke="#83fed4" stroke-linecap="round" stroke-width="4" d="M287 85v2M292 81v10M298 76v20M303 71v30M308 72v28M314 74v24M319 70v32M324 74v24M329 78v16M335 76v20M340 80v12M345 79v14M351 81v10M356 84v4"/>
+      <path stroke="#83fed4" stroke-linecap="round" stroke-width="4" d="M371 84v4M380 82v8M388 82v8M397 80v12M405 81v10M414 76v20M423 72v28M431 67v38M440 71v30M449 64v44M457 68v36M466 75v22M474 78v16M483 81v10M492 82v8M500 81v10M509 78v16M517 76v20M526 74v24M535 64v44M543 67v38M552 62v48M560 67v38M569 68v36M578 72v28M586 76v20M595 77v18M604 81v10M612 81v10M621 82v8M629 82v8M638 84v4"/>
+      <path stroke="#ada5ff" stroke-linecap="round" stroke-width="4" d="M691 85v2M698 84v4M706 82v8M713 81v10M721 82v8M728 83v6M736 80v12M743 76v20M750 72v28M758 64v44M765 59v54M773 63v46M780 67v38M788 71v30M795 66v40M802 62v48M810 64v44M817 71v30M825 73v26M832 77v18M840 78v16M847 80v12M854 76v20M862 78v16M869 81v10M877 82v8M884 81v10M892 83v6M899 85v2"/>
+    </g>
+  </g>
+</svg>

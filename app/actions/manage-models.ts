@@ -1,49 +1,27 @@
 'use server';
 
-import { getElevenLabsClient, handleError } from '@/app/actions/utils';
-import { Err, Ok, Result } from '@/types';
+import { parseModels, type ElevenLabsModel } from '@/lib/models';
+import { getApiKey } from '@/lib/server/api-key';
+import { providerFetch } from '@/lib/server/provider-fetch';
+import { Err, Ok, type Result } from '@/types';
 
-export type ElevenLabsModel = {
-  model_id: string;
-  name: string;
-  description: string;
-  can_do_text_to_speech: boolean;
-  can_do_voice_conversion?: boolean;
-  can_use_style?: boolean;
-  can_use_speaker_boost?: boolean;
-  max_characters_per_request?: number;
-  languages?: Array<{
-    language_id: string;
-    name: string;
-  }>;
-};
+export type { ElevenLabsModel } from '@/lib/models';
 
 export async function getModels(): Promise<Result<ElevenLabsModel[]>> {
-  const clientResult = await getElevenLabsClient();
-  if (!clientResult.ok) return Err(clientResult.error);
-
+  const key = await getApiKey();
+  if (!key.ok || !key.value) return Err('Connect your ElevenLabs API key to discover available models.');
   try {
-    const client = clientResult.value;
-    const response = await client.models.list();
-    
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const models: ElevenLabsModel[] = response.map((m: any) => ({
-      model_id: m.modelId,
-      name: m.name ?? m.modelId,
-      description: m.description ?? '',
-      can_do_text_to_speech: m.canDoTextToSpeech ?? false,
-      can_do_voice_conversion: m.canDoVoiceConversion ?? m.canDoSpeechToSpeech ?? (typeof m.modelId === 'string' && (m.modelId.includes('sts') || m.modelId.includes('speech_to_speech'))) ?? false,
-      can_use_style: m.canUseStyle ?? false,
-      can_use_speaker_boost: m.canUseSpeakerBoost ?? false,
-      max_characters_per_request: m.maxCharactersPerRequest ?? 5000,
-      languages: (m.languages as Array<{ languageId: string; name: string }> | undefined)?.map((l) => ({
-        language_id: l.languageId,
-        name: l.name,
-      })) ?? [],
-    }));
-
+    const response = await providerFetch('https://api.elevenlabs.io/v1/models', {
+      headers: { 'xi-api-key': key.value },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) return Err(`ElevenLabs model discovery failed (HTTP ${response.status}).`);
+    const models = parseModels(await response.json());
+    if (!models.length) return Err('ElevenLabs returned no readable models for this key.');
     return Ok(models);
-  } catch (error) {
-    return handleError(error, 'model retrieval');
+  } catch {
+    return Err('Unable to load models from ElevenLabs. Check your connection.');
   }
 }

@@ -5,8 +5,8 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme {
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, monospace;
 }
 
 :root {
@@ -247,10 +247,10 @@ body,
 .border-zinc-850,
 .border-zinc-855,
 .border-zinc-800,
-.bg-zinc-950/20,
-.bg-zinc-950/40,
-.bg-zinc-950/60,
-.bg-zinc-950/80,
+.bg-zinc-950\/20,
+.bg-zinc-950\/40,
+.bg-zinc-950\/60,
+.bg-zinc-950\/80,
 header, 
 aside, 
 .card, 

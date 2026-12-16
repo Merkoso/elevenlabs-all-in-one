@@ -12,10 +12,13 @@ export function Byline() {
             <Logo className="dark:text-white" width={100} />
           </Link>
 
+          <p className="px-3 text-center text-xs text-zinc-400">
+            Browser history · ElevenLabs cloud generation via this server
+          </p>
           <div className="text-sm text-gray-400">
             <a
               className="underline decoration-dotted underline-offset-4 transition-colors hover:text-gray-300"
-              href="https://github.com/elevenlabs/elevenlabs-docs/tree/main/examples/elevenlabs-nextjs"
+              href="https://github.com/Merkoso/elevenlabs-all-in-one"
               target="_blank"
               rel="noreferrer"
             >

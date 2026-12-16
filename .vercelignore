@@ -6,3 +6,6 @@ out/
 build/
 .vercel/
 *.local
+.env*
+data/
+scratch/

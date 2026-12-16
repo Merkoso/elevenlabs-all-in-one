@@ -1,40 +1,84 @@
 'use client';
 
 import React from 'react';
-import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
 
-import { setApiKey as setApiKeyAction } from '@/app/actions/manage-api-key';
+import type { Result } from '@/types';
 
-const KeyContext = React.createContext<
-  [string | null, (newKey: string | null) => Promise<void>] | undefined
->(undefined);
+type KeyContextValue = [revision: string | null, setKey: (key: string | null) => Promise<boolean>];
+const KeyContext = React.createContext<KeyContextValue | undefined>(undefined);
 
-export function KeyProvider({
-  children,
-  apiKey,
-}: {
-  children: React.ReactNode;
-  apiKey: string | null;
-}) {
-  const router = useRouter();
-  const [key, setKeyState] = React.useState<string | null>(apiKey);
+const options: RequestInit = { cache: 'no-store', credentials: 'same-origin', redirect: 'error' };
 
-  const setKey = React.useCallback(async (newKey: string | null) => {
-    // 1. Await the server action so the cookie is definitively set on the backend
-    await setApiKeyAction(newKey);
-    // 2. Trigger router refresh so that Server Components (like layout) get the updated cookie
-    router.refresh();
-    // 3. Update the local React state, immediately triggering dependent client components to re-fetch
-    setKeyState(newKey);
-  }, [router]);
+export function KeyProvider({ children }: { children: React.ReactNode }) {
+  // Avoid decrypting a cookie in the RSC tree. The development Flight protocol may expose
+  // intermediate promises even if only a boolean or revision reaches the component's props.
+  const [revision, setRevision] = React.useState<string | null>(null);
+  const channel = React.useRef<BroadcastChannel | null>(null);
+  const sequence = React.useRef(0);
 
-  return <KeyContext.Provider value={[key, setKey]}>{children}</KeyContext.Provider>;
+  const refresh = React.useCallback(async () => {
+    const id = ++sequence.current;
+    const response = await fetch('/api/session', options);
+    if (!response.ok) throw new Error();
+    const status: { revision: string | null } = await response.json();
+    if (sequence.current === id) setRevision(status.revision);
+    return status.revision;
+  }, []);
+
+  React.useEffect(() => {
+    const check = () => { void refresh().catch(() => undefined); };
+    check();
+    window.addEventListener('focus', check);
+    try {
+      const changes = new BroadcastChannel('workbench-key-changes');
+      channel.current = changes;
+      changes.onmessage = check;
+    } catch {
+      // The window focus listener covers browsers without cross-tab messaging.
+    }
+    return () => {
+      window.removeEventListener('focus', check);
+      channel.current?.close();
+      channel.current = null;
+    };
+  }, [refresh]);
+
+  const setKey = React.useCallback(async (key: string | null) => {
+    try {
+      if (!window.isSecureContext) {
+        toast.error('Use HTTPS or localhost to manage an API key.');
+        return false;
+      }
+      const response = await fetch('/api/session', {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key }),
+      });
+      const result: Result<string | null> = await response.json();
+      if (!result.ok) {
+        toast.error(result.error);
+        return false;
+      }
+      // A successful POST alone doesn't mean the browser accepted the HttpOnly cookie.
+      if ((await refresh()) !== result.value) {
+        toast.error('The key change could not be verified. Check HTTPS, cookies and other tabs.');
+        return false;
+      }
+      channel.current?.postMessage('changed');
+      return true;
+    } catch {
+      toast.error('Could not confirm the key change. Reload to check your session.');
+      return false;
+    }
+  }, [refresh]);
+
+  return <KeyContext.Provider value={[revision, setKey]}>{children}</KeyContext.Provider>;
 }
 
 export function useKey() {
   const context = React.useContext(KeyContext);
-  if (context === undefined) {
-    throw new Error('useKey must be used within a KeyProvider');
-  }
+  if (!context) throw new Error('useKey must be used within a KeyProvider');
   return context;
 }

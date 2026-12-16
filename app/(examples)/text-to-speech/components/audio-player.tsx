@@ -25,8 +25,8 @@ export function AudioPlayer({ audioBase64, autoplay = true, className }: AudioPl
       setError(null);
 
       try {
-        // Check if the audioBase64 is already a URL (starts with http, https, blob:, or data:)
-        const isUrl = /^(http|https|blob:|data:)/.test(audioBase64);
+        // Only local media is accepted. A remote URL must never trigger a request.
+        const isUrl = /^(blob:|data:audio\/)/i.test(audioBase64);
 
         // If it's not a URL, assume it's base64 data and create a data URL
         const srcUrl = isUrl ? audioBase64 : `data:audio/wav;base64,${audioBase64}`;
@@ -41,14 +41,12 @@ export function AudioPlayer({ audioBase64, autoplay = true, className }: AudioPl
           const playPromise = audio.play();
 
           if (playPromise !== undefined) {
-            playPromise.catch((err) => {
-              console.error('Failed to autoplay audio:', err);
+            playPromise.catch(() => {
               setError('Failed to play audio');
             });
           }
         }
-      } catch (err) {
-        console.error('Error setting audio source:', err);
+      } catch {
         setError('Error loading audio');
       }
     }

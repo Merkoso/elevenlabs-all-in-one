@@ -1,9 +1,6 @@
 'use client';
 
 import { CalendarIcon } from 'lucide-react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
-
 import {
   Select,
   SelectContent,
@@ -15,31 +12,12 @@ import {
 import { useConversationalAI } from './conversational-ai-provider';
 
 interface AgentSelectorProps {
-  defaultAgent: string;
+  selectedAgent: string;
+  onChange: (value: string) => void;
 }
 
-export default function AgentSelector({ defaultAgent }: AgentSelectorProps) {
+export default function AgentSelector({ selectedAgent, onChange }: AgentSelectorProps) {
   const { agents } = useConversationalAI();
-  const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-
-  const [selectedAgent, setSelectedAgent] = useState<string | null>(
-    searchParams.get('agent_id') || defaultAgent || null
-  );
-
-  useEffect(() => {
-    if (selectedAgent) {
-      const params = new URLSearchParams(searchParams);
-      params.set('agent_id', selectedAgent);
-
-      router.replace(`${pathname}?${params.toString()}`, { scroll: false });
-    }
-  }, [selectedAgent, pathname, router, searchParams]);
-
-  const handleAgentChange = (value: string) => {
-    setSelectedAgent(value);
-  };
 
   const formatDate = (unixTimestamp: number) => {
     const date = new Date(unixTimestamp * 1000);
@@ -55,8 +33,8 @@ export default function AgentSelector({ defaultAgent }: AgentSelectorProps) {
   };
 
   return (
-    <Select value={selectedAgent || undefined} onValueChange={handleAgentChange}>
-      <SelectTrigger className="w-64">
+    <Select value={selectedAgent || undefined} onValueChange={onChange}>
+      <SelectTrigger className="w-64" aria-label="Select agent">
         {selectedAgent ? (
           <div className="flex flex-col items-start overflow-hidden">
             <div className="w-full truncate font-medium">{getSelectedAgentData()?.name}</div>
