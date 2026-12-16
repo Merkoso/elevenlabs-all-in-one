@@ -203,6 +203,8 @@ const OUTPUT_FORMATS = [
 ];
 
 const DEFAULT_FALLBACK_MODELS: ElevenLabsModel[] = [
+  { model_id: 'eleven_v4', name: 'Eleven v4', can_do_text_to_speech: true, can_use_style: false, can_use_speaker_boost: false },
+  { model_id: 'eleven_v4_turbo', name: 'Eleven v4 Turbo', can_do_text_to_speech: true, can_use_style: false, can_use_speaker_boost: false },
   { model_id: 'eleven_v3', name: 'Eleven v3 🔥', can_do_text_to_speech: true } as ElevenLabsModel,
   { model_id: 'eleven_multilingual_v2', name: 'Eleven Multilingual v2', can_do_text_to_speech: true } as ElevenLabsModel,
   { model_id: 'eleven_turbo_v2_5', name: 'Eleven Turbo v2.5', can_do_text_to_speech: true } as ElevenLabsModel,
@@ -340,6 +342,7 @@ export default function TextToSpeechPage() {
   const [storagePath, setStoragePath] = useState<string>('Loading...');
 
   const selectedModelId = activeTab === 'voice2voice' ? v2vModelId : ttsModelId;
+  const isV4Model = selectedModelId === 'eleven_v4' || selectedModelId === 'eleven_v4_turbo';
 
   const handleModelChange = (modelId: string) => {
     if (activeTab === 'voice2voice') {
@@ -3575,7 +3578,7 @@ return (
                   </div>
 
                   {/* Style Exaggeration */}
-                  {selectedModelId !== 'eleven_flash_v2_5' && (
+                  {!isV4Model && selectedModelId !== 'eleven_flash_v2_5' && (
                     <div className="space-y-2">
                       <div className="flex justify-between items-center text-xs">
                         <div className="flex items-center gap-1.5">
@@ -3621,9 +3624,10 @@ return (
                     </span>
                   </div>
                   <Slider 
+                    disabled={isV4Model || selectedModelId === 'eleven_v3'}
                     value={[speed]} 
                     onValueChange={(val) => setSpeed(val[0])} 
-                    max={1.5} 
+                    max={1.2} 
                     min={0.7} 
                     step={0.05}
                     className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
@@ -3637,7 +3641,8 @@ return (
                     {!zenMode && <span className="text-xs text-zinc-500">Boost original clone similarity</span>}
                   </div>
                   <Switch 
-                    checked={useSpeakerBoost} 
+                    disabled={isV4Model}
+                    checked={isV4Model ? false : useSpeakerBoost} 
                     onCheckedChange={setUseSpeakerBoost}
                   />
                 </div>
