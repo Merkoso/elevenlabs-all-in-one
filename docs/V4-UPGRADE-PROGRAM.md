@@ -1,44 +1,104 @@
-# Local-first ElevenLabs Workbench — V4 upgrade program
+# Local-first ElevenLabs Workbench · 0.2.0
 
-Status: initial discovery and untested prototype, 2026-12-16. Issue: https://github.com/Merkoso/elevenlabs-all-in-one/issues/1. Do not merge or claim release readiness until all gates pass.
+16 December 2026 · [Quick start](../README.md) · [Русский](README.ru.md) · [V4 request](https://github.com/Merkoso/elevenlabs-all-in-one/issues/1)
 
-## Mission
-Upgrade existing product, not just model dropdown. Preserve BYOK, local data ownership, self-hosting, existing profiles, exports and forks. No mandatory account, telemetry or central database. Distinguish remote ElevenLabs inference from browser storage and optional trusted proxy. No unapproved paid calls, automatic paid retries or destructive migrations.
+This is the implementation record for the source update. It covers browser editing, storage, requests and recovery. No provider credits were used to certify this build. The provider tests use synthetic audio. Actual voice delivery, billing and a particular hosted deployment need separate verification.
 
-## Evidence and traceability
-Maintain one record per requirement: source URL, date, exact problem, independent corroboration, affected workflow, competing solutions, license, proposed implementation, edge cases, tests, observed results, residual gaps, release note, and appropriate follow-up. Distinguish direct project feedback from provider complaints and hypotheses. Never infer mass demand from isolated posts. First direct source is issue #1. Reddit findings from initial discovery (truncation, lost results, correction) require permalink capture and independent validation before public claims. Search public forks, compare each merge base and licenses; fork listing connector unavailable, not evidence of no forks. Compare official Studio, open-source competitors and existing libraries before inventing. Read both existing V3 handoff specs and all routes.
+## How to verify this version
 
-## REQ-01 Long form and truncation
-Baseline real failures; model-aware segmentation preserving exact source offsets, multilingual punctuation and tags, per-segment status, resumable queue, continuity using supported context/stitching, probable truncation detection using alignment when available and user review otherwise, editable joins, no automatic paid repair. Tests: long Unicode, incomplete audio, interrupted job, unsupported alignment, expired stitch IDs, restart, exact reconstruction, human listening comparisons.
+Use a fresh checkout, Node 24 and a disposable browser profile. No ElevenLabs key is required. The fixture runs in a separate process, uses a temporary session secret and removes its test log on exit.
 
-## REQ-02 Preserve paid results
-Atomic IndexedDB audio+metadata commits; persist job state before submit, commit each result as it arrives, distinguish submitted/received/saved/unknown outcomes. Recover interrupted jobs from provider history only where available and authorized, without resubmitting automatically. Explicit quota warnings, backup/restore, non-destructive schema migration, protected starred/project assets, multi-tab collision tests, storage denial and reload tests. Never claim loss-proof storage when browser eviction or provider/network failures remain possible.
+```sh
+npm ci
+npx playwright install chromium
+npm run check
+npm run lint
+npm run test:ci
+npm audit
+```
 
-## REQ-03 Surgical correction
-Non-destructive segment and take versions; selection by sentence/segment, local waveform and alignment where supported, pronunciation dictionary where supported, compare/preview replacement and joins, local assembly/export, undo, retained original, no cost for local edits. Test replacement of middle/edge segments, duration changes, mismatched sample rates, dialogue, multilingual text, export integrity. Prefer proven audio libraries with compatible license over rewriting DSP.
+The acceptance run used Node 24, Linux and headless Chromium. All 13 Node checks and 67 Playwright checks passed, including pure contracts, browser tests and the local mock provider. Production build, type checking and lint passed. npm reported zero known vulnerabilities at the time of this run. Audits change as advisories are published.
 
-## REQ-04 Cost and reliability
-Estimate per model/plan when documented; label uncertainty, record provider-reported character cost and request ID, cap concurrency and batch budget, prevent duplicate submissions, preserve partial successes, honor rate limits, explicit user-approved retry for ambiguous billable failures. Tests for 401/403/429/5xx, timeout before/after submit, offline, cancellation, out-of-order results, missing cost header and multi-tab.
+## Evidence and acceptance criteria
 
-## REQ-05 Model capabilities and V4
-Verify exact model IDs, endpoint support, account availability, settings, language, tags, voice compatibility, seed, alignment, output formats, continuity, dictionaries and pricing against official docs and authorized minimal live tests. Sources: https://elevenlabs.io/docs/overview/models ; https://elevenlabs.io/docs/api-reference/models/list ; https://elevenlabs.io/docs/api-reference/text-to-dialogue/convert/ . Resolve conflicting length limits rather than hardcode. Use one typed capability registry across UI, requests, validation, legacy prompts and chunking. Unknown capabilities are explicit; no silent model switches or spending changes. Initial branch edits are hypotheses until validated. Preserve old models. Test boundaries and actual request payloads with mocks; no paid traffic without authorized key/budget.
+A direct request and reports about other products have different weight. External reports supplied test scenarios. We have no survey of the install base. The public [fork list](https://api.github.com/repos/Merkoso/elevenlabs-all-in-one/forks) was empty when checked. Private copies and independently published variants remain unknown.
 
-## REQ-06 Privacy and security release blockers
-Confirmed source findings: README claims no backend/storage, yet server actions use encrypted cookie and server proxy; workbench writes audio/alignment to disk; audio route has public immutable cache and no visible session authorization; manage-audio exports global cache clearing; direct workbench actions fall back to environment key without the same restrictions as SDK helper; client DB pruning can delete starred items under hard cap. Audit exploitability and all callers without accessing other users' data. Establish public BYOK with no default server retention or shared key, explicit authenticated team mode if needed, private no-store responses, ownership checks or removal of server cache paths after migration, no sensitive logs, explicit retention and deletion. Check cookies, headers, dependency audit, host trust, client secret handling, file paths, cross-session isolation. Test two users, key absence, environment key in public deployment, cache, migration and export before release.
+### REQ-01 · Finish long scripts
 
-## REQ-07 Whole-project usability
-Inventory expressive, chunking, dialogue, voice-to-voice, assembly, history, STT, SFX, music and conversational AI. Baseline screenshots, tasks, errors, keyboard/accessibility, desktop/mobile, fresh/existing profiles, slow network, multi-tab. Main TTS page exceeds 6000 lines; extract bounded components and pure functions incrementally after tests, not wholesale rewrite. Optimize first generation, take comparison, history search, batch recovery and discoverability. Keep advanced controls progressively disclosed. Compare before/after task success and time.
+[Short output](https://www.reddit.com/r/ElevenLabs/comments/1yggrns/text_to_speech_keeps_getting_cut_off/), [voice drift](https://www.reddit.com/r/ElevenLabs/comments/1wdyor3/how_to_keep_the_voice_consistent_for_long_scripts/) and [timeouts](https://community.make.com/t/timeout-limit-with-elevenlab-searching-for-a-workaround/41839) make chapter-sized retries expensive.
 
-## Execution and independent verification
-1. Double read request: map each user instruction to requirement and test; review original request again at every milestone.
-2. Evidence before invention: record source, reproduce and compare alternatives before choosing; mark assumptions; require official API evidence and live contract checks before claiming model support.
-3. Second order impact: review regressions in billing, storage, privacy, compatibility, accessibility, performance and maintainability; rollback and migration strategy.
-4. Don't trust completeness: independently re-inventory routes and requirements, adversarially test failures, compare implementation against source and acceptance tests; reopen gaps. Repeat fix -> test -> independent review -> retest until no release blockers. These are operational checklists, not claims that separate installed skills or agents were invoked.
-5. Every milestone produces commit SHA, changed files, reproducible commands, test logs, pass/fail/blocked status, evidence links and unresolved issues. Never equate code written with tested.
-6. Run npm ci, typecheck, lint (repair script if needed), build, Playwright and targeted unit/contract tests; mocked CI without secrets; live tests only authorized. Verify deployed preview with fresh and existing browser profiles, rollback drill, final diff and privacy review. Keep master unchanged until acceptance.
+- [Splitter](../lib/longform.ts) preserves offsets, tags, Unicode and final punctuation. Select sentences for correction, paragraphs for narration, lines for scripts or smart grouping for longer material.
+- [Queue](../lib/longform-queue.ts) checks job revision, current model, whole-segment input cap and credit estimate. It saves one response before advancing. Pause at a boundary and resume missing work. Consecutive jobs do not share context. [Stitching](https://elevenlabs.io/docs/eleven-api/guides/how-to/text-to-speech/request-stitching) uses recent compatible IDs or neighbor text. Reloading later can change available context.
+- [Checks](../tests/longform.spec.ts) cover exact reconstruction, hard boundaries, partial success, stale IDs, changed settings and truncated alignment. Probable missing endings pause the queue. Missing or normalized alignment requires listening. The app cannot reliably detect missing spoken words from timing data alone.
 
-## User feedback closure / ethical outreach
-After verified release, reply to issue #1 with actual changelog and link. For each relevant public discussion, review community rules, context and recency; reply only if the feature directly solves that person's problem, transparently disclose maintainer relationship, describe limits, link exact feature or release if permitted. No bulk replies, unsolicited DMs, repeated messages or promotional copy; no claim that users were heard unless implementation is tested. Invite feedback rather than demand engagement. Maintain private outreach ledger with URL, requirement, release evidence, eligibility and status; avoid collecting personal data. No outreach beyond issue #1 has been authorized as a specific send action at this point; prepare contextual drafts and verify rules first.
+### REQ-02 · Preserve paid output
 
-## Release gates
-All requirements mapped to evidence and passed tests or explicitly deferred with reason; privacy and billing blockers resolved; no regression for existing users; model support verified; build/typecheck/CI pass; tested migration and rollback; accurate README and changelog; no unverified marketing claims. Initial comment on issue #1 already published. No completed release yet.
+[Missing audio after a charge](https://www.reddit.com/r/TextToSpeech/comments/1y088v5/elevenlabs_took_30000_credits_from_my_balance_and/) and [deleted files](https://www.reddit.com/r/ElevenLabs/comments/1paltqb/can_i_undelete_an_audio_file/) informed the failure paths.
+
+- [Single renders](../lib/render-queue.ts) record intent before a paid request. Long form stores attempts in the job. A successful response saves audio and metadata together in [IndexedDB](../lib/client-db.ts). Voice changer batches keep each successful output separately.
+- [History recovery](../app/actions/recover-history.ts) reads the most recent 30 results on demand. A known request ID must match. Approximate TTS recovery requires one candidate within the time window with the same text, voice and model. Key changes, an expired history window and zero retention can prevent recovery. A charge dispute belongs with the provider.
+- [Browser checks](../tests/paid-flow.spec.ts) simulate a lost 503 response, reload, duplicate prevention, explicit recovery with one recorded submission, two conversions and enterprise logging disabled. [Transaction checks](../tests/storage-engine.spec.ts) simulate storage denial, last-moment aborts, stale revisions and migration. On a failed save, download before leaving. Long form also lets you retry the local write.
+
+### REQ-03 · Repair one phrase and control timing
+
+[Retake request](https://www.reddit.com/r/ElevenLabs/comments/1wip2xv/comment/pac6l1x/), [cost of one edit](https://www.reddit.com/r/ElevenLabs/comments/1iokk7k/how_can_i_make_changes_that_dont_eat_away_at/), [intonation](https://www.reddit.com/r/ElevenLabs/comments/1yig8ub/how_do_you_keep_eleven_v4_from_overacting_sad_or/) and [pauses inside paragraphs](https://www.reddit.com/r/ElevenLabs/comments/1ybd1r0/how_to_get_11labs_to_produce_longer_pauses/) drove separate controls.
+
+- [Take editor](../components/longform-audio.tsx) preserves old text and audio, supports A/B, checks both joins, shows the waveform and timestamps, and supports trimming, approval and undo. For repeated names, supply a versioned [dictionary](https://elevenlabs.io/docs/eleven-api/guides/how-to/text-to-speech/pronunciation-dictionaries). Generation replaces a segment. Arbitrary words in an already mixed external recording cannot be resynthesized in place.
+- Place silence on the original timeline. Each marker belongs to one take. Trimming past a marker skips it, restoring the boundary restores it. Choose a quiet boundary to avoid clicks. [Local mixing](../lib/longform-audio.ts) leaves original files untouched. An edited mono export differs from the original stereo source. [Assembly](../lib/assemble.ts) joins original clips in stereo.
+- [Editor checks](../tests/longform-editor.spec.ts) restore an old project with four rates, compare takes, verify each join, and check a 3.4-second WAV. The PCM check compares samples around two inserted pauses and after removal. A three-sentence correction requires precisely four syntheses including the original three. An A/B listening test with a real narrator remains open.
+
+### REQ-04 · Put limits on spend
+
+[Cost reporting](https://github.com/elevenlabs/elevenlabs-js/issues/407) and [audiobook production](https://www.reddit.com/r/ElevenLabs/comments/1sf5n70/audiobook_creation_advice_via_elevenlabs/) motivated per-run estimates, actual request IDs, reported character cost, explicit unknowns and input caps.
+
+- [Transport](../lib/model-transport.ts) refuses duplicate in-flight requests and caps concurrent work per key within a process. Browser locks coordinate cooperating tabs where available. Neither mechanism is an account-wide distributed limit. Set a hard quota on the provider key. Voice conversion is billed by duration.
+- [Checks](../tests/models.spec.ts) exercise 401, 403, 429, 5xx, Retry-After, missing receipts, cancellation, unreadable bodies, timeouts and out-of-order results. Treat uncertain outcomes as possibly charged. Never auto-replay them.
+
+### REQ-05 · Eleven v4 and older profiles
+
+[Issue #1](https://github.com/Merkoso/elevenlabs-all-in-one/issues/1) requested v4. The [TTS changelog](https://elevenlabs.io/docs/changelog/2026/11/23), [dialogue release](https://elevenlabs.io/docs/changelog/2026/9/28) and [dialogue reference](https://elevenlabs.io/docs/api-reference/text-to-dialogue/convert) inform separate limits.
+
+- [Model registry](../lib/models.ts) and [request validation](../lib/model-requests.ts) combine documented defaults and the account catalog. New speech profiles start on v4, a saved v3 selection stays on v3. Turbo v4 TTS needs catalog confirmation. Dialogue starts on v3 and offers v4. Its conservative cap is 2,000 characters across 10 voices. Voice changer uses conversion models.
+- [Dialogue checks](../tests/model-dialogue.spec.ts) and [contracts](../tests/models.spec.ts) inspect model IDs, controls, dictionary IDs, seed, limits, rate estimates and actual payloads sent to the fixture. The documented TTS maximum of 100,000 characters does not guarantee one successful response on a given proxy. Use chapters for long work. No live 100,000-character render was attempted.
+
+### REQ-06 · Limit what leaves the machine
+
+- New speech takes have no public audio route, shared audio directory, global server purge or shared fallback API key. [Session handling](../app/api/session/route.ts) checks origin and content type. The host processes credentials. The key stays in an encrypted HttpOnly cookie for up to 14 days. Removing the key leaves that browser's library intact. Use different profiles on shared machines.
+- [Privacy tests](../tests/privacy.test.cjs) and [two-profile browser tests](../tests/privacy.spec.ts) check isolation, replacement, logout, stale-key refusal, redaction and denied redirects. The local pause test observes no external HTTP traffic or generation POST. No usage analytics were added. The npm scripts opt out of framework telemetry. Hosting logs and direct provider connections for preview and live conversations are separate boundaries.
+- Remove old server artifacts under a verified retention policy. Rotating exposed credentials and purging old host caches are operator tasks. Deleting a tracked file cannot revoke credentials or remove previous copies.
+
+### REQ-07 · Small screens and returning users
+
+- [Mobile friction](https://www.reddit.com/r/ElevenLabs/comments/1x5uiim/ui_issues/) informed the editor-first mobile layout, settings shortcut, collapsed advanced controls, visible errors, keyless local editing and transfer from Expressive TTS into Long form.
+- [Route and draft tests](../tests/local-storage.spec.ts) cover 360 and 1280 px, keyboard shortcuts, blank drafts, two-tab conflicts, quota denial, old theme and model settings. The six modes are Expressive TTS, Long form, Dialogue, Voice changer, Assembly and History. The sidebar also exposes transcription, standalone dialogue, effects, music and conversational AI. Their smoke checks verify loading, not live generations or a real microphone call.
+- Desktop and mobile visual review found duplicate model selectors and a forced dark theme. The redundant selectors were removed and the saved theme is respected. No measured improvement in human task time is claimed.
+
+### REQ-08 · Keep work portable and predictable in size
+
+- [Storage & backup](../components/storage-panel.tsx) shows browser estimates, low-space warnings and selected cleanup. Links, stars, best takes and projects protect recordings from bulk space reclamation. No automatic purge or background cloud sync. Clearing browser data can still erase work.
+- [Transfer checks](../tests/storage-transfer.spec.ts) exercise v1 JSON, v2 ZIP and project/workspace v3 ZIP, collisions, deduplication, separate profile application, CRC failures, unsafe paths and missing audio. The project keeps its saved assembly and references, including take edits. The unencrypted ZIP excludes API keys and standalone pending reminders. Keep a second copy away from the browser.
+- [Limits](../README.md#storage-and-backups) bound archive and decoded data. Mixes are built one clip at a time. Blob URLs are released, long recording sessions are bounded, and history rows omit timing arrays until requested. A large archive still needs memory for verification. Split the work by project before hitting a limit.
+
+### REQ-09 · Teach by example and follow up
+
+The [English](../README.md) and [Russian](README.ru.md) guides walk through the same train announcement and its correction. The [six local SVGs](art/) show the selected words, changes in duration and the client/server boundary. Check the diagrams against the actual buttons after UI changes. Maintain the [MIT notice](../LICENSE) when distributing a fork.
+
+Reply on the original issue with a version and tested scope after an authorized live check. The initial acknowledgment has already been sent. For unrelated discussions, respect community rules, disclose maintainership and share only tested steps that answer the actual question. Do not promise refunds, voice consistency or recovery of lost data. Avoid duplicate replies, unsolicited messages and bulk announcements.
+
+## Alternatives reviewed
+
+[Studio](https://elevenlabs.io/docs/help-center/product/studio/studio/can-i-regenerate-individual-words-in-studio) offers word-level regeneration. [Vox Batch](https://github.com/DemeSzabolcs/VoxBatch) and [Dialogue Director](https://github.com/chrischabot/dialog-editor) illustrate section and take workflows. [Chunker](https://github.com/kraigochieng/elevenlabs-tts-chunker) and [Run and Read](https://github.com/sergenes/runandread-audiobook) provide long-script examples. Those four repositories use MIT licenses. [elevenbatch](https://github.com/grossstadtmann/elevenbatch) documents a CSV workflow under Apache-2.0. This review used documentation. No third-party app was run or copied. We reused JSZip, Zod, IndexedDB and Web Audio. A lightweight SVG shows only the active waveform.
+
+## Repeatable review cycle
+
+1. Re-read the original request and the latest corrections. Map each scenario to a requirement above. Reopen any case that only has a button or a mockup.
+2. Check official contracts, source and reproducible behavior. Label assumptions about accounts, cost and hosting. Keep provider reports separate from project issues.
+3. For each change, trace data ownership, retained memory, potential extra charges, failed writes, other tabs and older readers. Keep originals and test a failed import before a valid restore.
+4. Re-run the entire suite from a clean install. Recheck both guides against the visible UI. Record failures and repeat after fixes. The integrated run exposed a draft race, theme reset, mobile overflow and a one-frame resampling discrepancy. Regression cases cover all four.
+
+## Deployment and next validation
+
+- Before updating a working profile, save the old export and close old tabs. The database advances from v3 to v4. Old clients may refuse it. For rollback, retain a separate old profile with its original export. Preserve the upgraded database and export new work before switching software. Never wipe a workspace to downgrade.
+- Verify the deployed title, no-store session endpoint and absence of the retired audio route. Confirm the host has a private session secret and does not capture request bodies. The old host may require manual deployment or configuration.
+- With a fresh restricted key and a spending limit, try a short v4 sentence, then two dialogue lines. Confirm account availability, intelligibility, model ID, actual receipt, save, reload and original download. Test Turbo only when listed. Stop on any ambiguous response. Listen to both transitions around a middle edit. Verify a clean-profile import once more on the deployment.
+- Outstanding validation includes Safari, Firefox, real mobile microphone permissions, extended memory profiling on low-RAM phones, live voice quality, independent fork compatibility and human usability sessions. Real-world survey size and performance gains remain unknown.

@@ -3,6 +3,8 @@
 import { FileAudio } from 'lucide-react';
 import { toast } from 'sonner';
 
+import { isMediaUpload } from '@/lib/upload';
+
 interface FileUploadProps {
   file: File | null;
   onFileChange: (file: File | null) => void;
@@ -14,8 +16,9 @@ export function FileUpload({ file, onFileChange, disabled = false }: FileUploadP
     if (e.target.files && e.target.files[0]) {
       const selectedFile = e.target.files[0];
 
-      if (!selectedFile.type.startsWith('audio/') && !selectedFile.type.startsWith('video/')) {
-        toast.error('Please upload an audio or video file');
+      if (!isMediaUpload(selectedFile)) {
+        e.target.value = '';
+        toast.error('Choose a non-empty audio or video file up to 60 MiB.');
         return;
       }
 
@@ -33,8 +36,9 @@ export function FileUpload({ file, onFileChange, disabled = false }: FileUploadP
       >
         <FileAudio className="text-primary/70 mb-4 h-12 w-12" />
         <p className="mb-2 text-center text-lg font-medium">
-          {file ? file.name : 'Click to upload audio file'}
+          {file ? file.name : 'Choose audio or video'}
         </p>
+        <p className="text-muted-foreground text-center text-sm">Up to 60 MiB. Transcribe sends this file via the host to ElevenLabs.</p>
         {file && (
           <p className="text-muted-foreground text-sm">
             {(file.size / (1024 * 1024)).toFixed(2)} MB

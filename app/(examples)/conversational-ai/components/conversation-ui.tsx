@@ -1,29 +1,22 @@
 'use client';
 
-import type { GetAgentResponseModel } from '@elevenlabs/elevenlabs-js/api';
+import type { AgentDetails } from '@/app/actions/manage-agents';
 import { useConversation } from '@elevenlabs/react';
 import { AlertCircle, Info, Loader2, Mic, PhoneOff, Terminal } from 'lucide-react';
-import { useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import { useConversationalAI } from '@/app/(examples)/conversational-ai/components/conversational-ai-provider';
 import { getAgent, getConversationToken } from '@/app/actions/manage-agents';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 
-export default function ConversationUI() {
-  const { agents } = useConversationalAI();
-  const searchParams = useSearchParams();
-  const agentIdFromUrl = searchParams.get('agent_id');
-
-  const [selectedAgent, setSelectedAgent] = useState<string | null>(
-    agentIdFromUrl || (agents.length > 0 ? agents[0].agentId : null)
-  );
-
-  const [agentDetails, setAgentDetails] = useState<GetAgentResponseModel | null>(null);
+export default function ConversationUI({ selectedAgent }: { selectedAgent: string }) {
+  const mounted = useRef(false);
+  const [starting, setStarting] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [agentDetails, setAgentDetails] = useState<AgentDetails | null>(null);
   const [isLoadingDetails, setIsLoadingDetails] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editablePrompt, setEditablePrompt] = useState<string>('');
@@ -32,83 +25,63 @@ export default function ConversationUI() {
   const conversation = useConversation({
     onConnect: () => toast.info('Connected to agent'),
     onDisconnect: () => toast.info('Disconnected from agent'),
-    onMessage: (message) => toast.info(`Message: ${message.message}`),
-    onError: (error) => toast.error(`Error: ${error}`),
+    onError: () => toast.error('The call failed. Check your agent and microphone settings.'),
   });
 
   useEffect(() => {
-    if (agentIdFromUrl) {
-      setSelectedAgent(agentIdFromUrl);
-    }
-  }, [agentIdFromUrl]);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    if (selectedAgent) {
-      setIsLoadingDetails(true);
-      setLoadError(null);
-
-      getAgent(selectedAgent)
-        .then((result) => {
-          if (!isMounted) return;
-
-          if (result.ok) {
-            setAgentDetails(result.value);
-            setEditablePrompt(result.value.conversationConfig?.agent?.prompt?.prompt || '');
-            setEditableFirstMessage(result.value.conversationConfig?.agent?.firstMessage || '');
-            setLoadError(null);
-          } else {
-            console.error('Failed to load agent details:', result.error);
-            setLoadError(result.error || 'Failed to load agent details');
-          }
-        })
-        .catch((error) => {
-          if (!isMounted) return;
-          setLoadError('An unexpected error occurred');
-          console.error('Error loading agent:', error);
-        })
-        .finally(() => {
-          if (isMounted) {
-            setIsLoadingDetails(false);
-          }
-        });
-    }
-
+    mounted.current = true;
+    let active = true;
+    setIsLoadingDetails(true);
+    setLoadError(null);
+    getAgent(selectedAgent)
+      .then((result) => {
+        if (!active) return;
+        if (!result.ok) {
+          setLoadError(result.error);
+          return;
+        }
+        setAgentDetails(result.value);
+        setEditablePrompt(result.value.prompt);
+        setEditableFirstMessage(result.value.firstMessage);
+      })
+      .catch(() => {
+        if (active) setLoadError('Unable to load agent details.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingDetails(false);
+      });
     return () => {
-      isMounted = false;
+      active = false;
+      mounted.current = false;
     };
-  }, [selectedAgent]);
+  }, [selectedAgent, attempt]);
 
   const startConversation = useCallback(async () => {
-    if (!selectedAgent) return;
-
+    if (starting) return;
+    setStarting(true);
     try {
-      await navigator.mediaDevices.getUserMedia({ audio: true });
-
-      const conversationTokenResult = await getConversationToken(selectedAgent);
-
-      if (!conversationTokenResult.ok) {
-        console.error('Failed to get conversation token:', conversationTokenResult.error);
+      const result = await getConversationToken(selectedAgent);
+      if (!mounted.current) return;
+      if (!result.ok) {
+        toast.error(result.error);
         return;
       }
-
+      // The WebRTC SDK acquires and releases its own microphone stream.
       await conversation.startSession({
         connectionType: 'webrtc',
-        conversationToken: conversationTokenResult.value.token,
+        conversationToken: result.value.token,
         overrides: {
-          agent: {
-            prompt: {
-              prompt: editablePrompt,
-            },
-            firstMessage: editableFirstMessage,
-          },
+          agent: { prompt: { prompt: editablePrompt }, firstMessage: editableFirstMessage },
         },
       });
-    } catch (error) {
-      console.error('Failed to start conversation:', error);
+      // The SDK handles a connected session on unmount. Cover unmount during connection, too.
+      if (!mounted.current) await conversation.endSession();
+    } catch {
+      if (mounted.current) toast.error('Unable to start the call. Check microphone permissions.');
+    } finally {
+      if (mounted.current) setStarting(false);
     }
-  }, [conversation, selectedAgent, editablePrompt, editableFirstMessage]);
+  }, [conversation, selectedAgent, editablePrompt, editableFirstMessage, starting]);
 
   const stopConversation = useCallback(async () => {
     await conversation.endSession();
@@ -133,20 +106,7 @@ export default function ConversationUI() {
           variant="outline"
           size="sm"
           className="mt-4"
-          onClick={() => {
-            setIsLoadingDetails(true);
-            setLoadError(null);
-            getAgent(selectedAgent as string).then((result) => {
-              if (result.ok) {
-                setAgentDetails(result.value);
-                setEditablePrompt(result.value.conversationConfig?.agent?.prompt?.prompt || '');
-                setEditableFirstMessage(result.value.conversationConfig?.agent?.firstMessage || '');
-              } else {
-                setLoadError(result.error || 'Failed to load agent details');
-              }
-              setIsLoadingDetails(false);
-            });
-          }}
+          onClick={() => setAttempt((previous) => previous + 1)}
         >
           Retry
         </Button>
@@ -231,9 +191,14 @@ export default function ConversationUI() {
       </div>
 
       <div className="flex flex-col items-center gap-4">
+        <p className="text-muted-foreground text-center text-sm">
+          Starting a call sends your microphone audio, overrides and SDK version to ElevenLabs
+          via WebRTC. Calls may be recorded and billed. Browsers without audio sample-rate
+          controls may load an audio processor from jsDelivr.
+        </p>
         <Button
           onClick={conversation.status === 'connected' ? stopConversation : startConversation}
-          disabled={conversation.status === 'connecting'}
+          disabled={starting || conversation.status === 'connecting'}
           variant={conversation.status === 'connected' ? 'secondary' : 'default'}
           className="cursor-pointer"
         >

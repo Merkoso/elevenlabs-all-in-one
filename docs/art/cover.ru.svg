@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="234" viewBox="0 0 960 234" role="img" aria-labelledby="title description" xml:lang="ru">
+  <title id="title">Поезд отходит в шесть.</title>
+  <desc id="description">Схема озвучки по словам. Время отправления выделено для правки.</desc>
+  <defs>
+    <linearGradient id="slate" x1="0" x2="1" y1="0" y2="0.35">
+      <stop stop-color="#221d41"/>
+      <stop offset="0.6" stop-color="#121528"/>
+      <stop offset="1" stop-color="#102731"/>
+    </linearGradient>
+    <linearGradient id="speech" gradientUnits="userSpaceOnUse" x1="0" x2="720">
+      <stop stop-color="#8f89ff"/>
+      <stop offset=".5" stop-color="#d5c6ff"/>
+      <stop offset="1" stop-color="#a1c9ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="234" rx="22" fill="url(#slate)"/>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#f3f2ff">
+    <path stroke="#b6c4ee" opacity=".42" stroke-width="1.5" d="M36 22v13M48 22v6M60 22v6M72 22v6M84 22v6M96 22v13M108 22v6M120 22v6M132 22v6M144 22v6M156 22v13M168 22v6M180 22v6M192 22v6M204 22v6M216 22v13M228 22v6M240 22v6M252 22v6M264 22v6M276 22v13M288 22v6M300 22v6M312 22v6M324 22v6M336 22v13M348 22v6M360 22v6M372 22v6M384 22v6M396 22v13M408 22v6M420 22v6M432 22v6M444 22v6M456 22v13M468 22v6M480 22v6M492 22v6M504 22v6M516 22v13M528 22v6M540 22v6M552 22v6M564 22v6M576 22v13M588 22v6M600 22v6M612 22v6M624 22v6M636 22v13M648 22v6M660 22v6M672 22v6M684 22v6M696 22v13M708 22v6M720 22v6M732 22v6M744 22v6M756 22v13M768 22v6M780 22v6M792 22v6M804 22v6M816 22v13M828 22v6M840 22v6M852 22v6M864 22v6M876 22v13M888 22v6M900 22v6M912 22v6M924 22v6"/>
+    <rect x="672" y="45" width="256" height="164" rx="8" fill="#72fad0" fill-opacity=".09"/>
+    <path d="M36 153H924" stroke="#bcc3f5" stroke-dasharray="2 5" opacity=".72"/>
+    <g font-size="54" letter-spacing="-1.7">
+      <text x="124" y="92">Поезд</text>
+      <path stroke="url(#speech)" stroke-linecap="round" stroke-width="4" d="M38 149v8M47 147v12M56 148v10M65 148v10M74 143v20M83 144v18M92 141v24M101 144v18M110 144v18M119 135v36M129 128v50M138 125v56M147 133v40M156 120v66M165 128v50M174 131v44M183 136v34M192 142v22M201 149v8M210 150v6"/>
+      <text x="392" y="92">отходит</text>
+      <path stroke="url(#speech)" stroke-linecap="round" stroke-width="4" d="M242 149v8M252 147v12M261 146v14M271 143v20M281 139v28M290 143v20M300 141v24M310 147v12M319 150v6M329 151v4M339 146v14M348 136v34M358 119v68M368 124v58M377 111v84M387 108v90M397 126v54M407 121v64M416 131v44M426 120v66M436 134v38M445 131v44M455 136v34M465 135v36M474 143v20M484 146v14M494 143v20M503 144v18M513 148v10M523 146v14M532 148v10M542 150v6"/>
+      <text x="616" y="92">в</text>
+      <path stroke="url(#speech)" stroke-linecap="round" stroke-width="4" d="M574 151v4M580 147v12M587 140v26M593 132v42M600 134v38M606 136v34M613 131v44M619 136v34M626 142v22M632 139v28M639 144v18M645 143v20M652 147v12M658 150v6"/>
+      <text x="801.5" y="92" fill="#83fed4" font-weight="bold">шесть.</text>
+      <path stroke="#83fed4" stroke-linecap="round" stroke-width="4" d="M690 151v4M698 149v8M706 147v12M714 142v22M722 143v20M730 139v28M738 138v30M746 142v22M754 127v52M762 123v60M770 132v42M778 116v74M786 113v80M794 121v64M802 128v50M809 124v58M817 132v42M825 140v26M833 146v14M841 148v10M849 150v6M857 147v12M865 141v24M873 144v18M881 143v20M889 146v14M897 148v10M905 149v8M913 150v6"/>
+    </g>
+    <path d="M672 35V212" stroke="#8ffed6" stroke-width="3"/>
+    <path d="M662 20h20v12l-10 10-10-10z" fill="#8ffed6"/>
+  </g>
+</svg>

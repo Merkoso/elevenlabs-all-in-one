@@ -1,32 +1,20 @@
 'use server';
 
-import type { TextToSpeechRequest } from '@elevenlabs/elevenlabs-js/api';
+import { generateSpeechWorkbench, type TtsWorkbenchRequest } from './create-speech-workbench';
 
-import { getElevenLabsClient, handleError, streamToBase64 } from '@/app/actions/utils';
-import { Err, Ok, Result } from '@/types';
+type VoiceKeys = 'stability' | 'similarityBoost' | 'style' | 'speed' | 'useSpeakerBoost' | 'cloneStrength';
+export type SpeechRequest = Omit<TtsWorkbenchRequest, 'voiceId' | VoiceKeys> & {
+  voiceSettings?: Pick<TtsWorkbenchRequest, VoiceKeys>;
+};
 
-export async function generateSpeech(
-  voiceId: string,
-  request: TextToSpeechRequest
-): Promise<Result<{ audioBase64: string; processingTimeMs: number }>> {
-  const startTime = performance.now();
-  const clientResult = await getElevenLabsClient();
-  if (!clientResult.ok) return Err(clientResult.error);
-
-  try {
-    const client = clientResult.value;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const audioStream = await client.textToSpeech.convert(voiceId, request as any);
-
-    const audioBase64 = await streamToBase64(audioStream);
-
-    const processingTimeMs = Math.round(performance.now() - startTime);
-
-    return Ok({
-      audioBase64: `data:audio/mpeg;base64,${audioBase64}`,
-      processingTimeMs,
-    });
-  } catch (error) {
-    return handleError(error, 'text to speech generation');
-  }
+// Preserve the legacy data URL contract while using the same single-shot POST.
+export async function generateSpeech(voiceId: string, { voiceSettings, ...request }: SpeechRequest) {
+  const result = await generateSpeechWorkbench({ ...request, ...voiceSettings, voiceId });
+  if (!result.ok) return result;
+  const format = result.value.filename.split('.').pop();
+  const type = format === 'mp3' ? 'audio/mpeg' : format === 'opus' ? 'audio/ogg' : 'audio/' + format;
+  return {
+    ok: true as const,
+    value: { ...result.value, audioBase64: `data:${type};base64,${result.value.audioBase64}` },
+  };
 }

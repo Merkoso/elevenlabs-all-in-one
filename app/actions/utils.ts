@@ -1,43 +1,36 @@
-import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
-import { headers } from 'next/headers';
+import 'server-only';
 
-import { getApiKey } from '@/app/actions/manage-api-key';
-import { env } from '@/env.mjs';
+import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
+
+import { getApiKey } from '@/lib/server/api-key';
+import { providerFetch } from '@/lib/server/provider-fetch';
 import { Err, Ok, Result } from '@/types';
 
 export async function getElevenLabsClient(): Promise<Result<ElevenLabsClient>> {
+  const key = await getApiKey();
+  if (!key.ok) return key;
+  if (!key.value) return Err('API key is missing. Please set your API key in the app.');
   try {
-    const userKeyResult = await getApiKey();
-    const userApiKey = userKeyResult.ok ? userKeyResult.value : null;
-
-    // Verify if request is local to prevent environment key billing leakage in production
-    let isLocal = false;
-    try {
-      const reqHeaders = await headers();
-      const host = reqHeaders.get('host') || '';
-      isLocal = host.includes('localhost') || host.includes('127.0.0.1') || host.includes('192.168.') || host.includes('::1');
-    } catch {
-      // Server actions run in static generation may fail on headers()
-    }
-
-    const apiKey = userApiKey || (isLocal ? env.ELEVENLABS_API_KEY : null);
-
-    if (!apiKey) {
-      return Err(
-        'API key is missing. Please set your API key in the app.'
-      );
-    }
-
-    return Ok(new ElevenLabsClient({ apiKey }));
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    return Err(`ElevenLabs client initialization failed: ${errorMessage}`);
+    return Ok(new ElevenLabsClient({
+      apiKey: key.value,
+      maxRetries: 0,
+      timeoutInSeconds: 240,
+      logging: { silent: true },
+      fetch: providerFetch,
+    }));
+  } catch {
+    return Err('Failed to initialize the ElevenLabs client.');
   }
 }
 
+// SDK messages can include request bodies or authentication headers.
 export function handleError(error: unknown, context: string): Result<never> {
-  const errorMessage = error instanceof Error ? error.message : String(error);
-  return Err(`Failed to ${context}: ${errorMessage}`);
+  const status = error && typeof error === 'object' && 'statusCode' in error ? error.statusCode : null;
+  const code = typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+  if (code === 401) return Err('ElevenLabs rejected the API key (401).');
+  if (code === 403) return Err('ElevenLabs denied access (403). Check your key permissions.');
+  if (code === 429) return Err('ElevenLabs rate limit (429). Wait before trying again.');
+  return Err(`ElevenLabs ${context} failed${code ? ` (${code})` : ''}. Check your account before repeating a paid request.`);
 }
 
 export async function streamToBase64(audioStream: ReadableStream<Uint8Array>): Promise<string> {

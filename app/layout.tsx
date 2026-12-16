@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 
-import { getApiKey } from '@/app/actions/manage-api-key';
 import { ApiKeyBanner } from '@/components/api-key-banner';
 import { AppSidebar } from '@/components/app-sidebar';
 import { Byline } from '@/components/by-line';
@@ -12,27 +11,17 @@ import { Toaster } from '@/components/ui/sonner';
 
 import './globals.css';
 
+export const dynamic = 'force-dynamic';
+
 export const metadata: Metadata = {
   title: {
-    default: 'ElevenLabs Next.js Playground',
-    template: '%s | ElevenLabs Next.js',
+    default: 'Local-first ElevenLabs Workbench',
+    template: '%s | ElevenLabs Workbench',
   },
-  metadataBase: new URL('https://elevenlabs-playground.vercel.app'),
-  description: 'A Next.JS playground to explore ElevenLabs capabilities.',
-  openGraph: {
-    title: 'ElevenLabs Next.js Playground',
-    description: 'A playground to explore ElevenLabs capabilities.',
-    images: [`/api/og?title=ElevenLabs Next.js Playground`],
-  },
-  twitter: {
-    card: 'summary_large_image',
-  },
+  description: 'Local editing and browser history with ElevenLabs cloud generation.',
 };
 
-export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const apiKeyResult = await getApiKey();
-  const apiKey = apiKeyResult.ok ? apiKeyResult.value : null;
-
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning className="dark">
       <body className="overflow-x-hidden w-full">
@@ -40,10 +29,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           attribute="class"
           defaultTheme="dark"
           enableSystem={false}
-          forcedTheme="dark"
+          storageKey="tts-workbench-theme-mode"
           disableTransitionOnChange
         >
-          <KeyProvider apiKey={apiKey}>
+          <KeyProvider>
             <SidebarProvider>
               <AppSidebar />
               <SidebarInset className="background min-w-0 w-full overflow-hidden">
@@ -52,11 +41,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                   <ApiKeyBanner />
                 </header>
                 <div className="p-2 lg:p-4 min-w-0 w-full">
-                  <div className="mx-auto max-w-[1800px] space-y-3 px-2 lg:px-4 lg:py-4 min-w-0 w-full">
-                    <Byline />
+                  <div className="mx-auto max-w-[1800px] space-y-3 px-2 lg:px-4 lg:py-1 min-w-0 w-full">
                     <Card className="border-gradient rounded-lg p-px shadow-lg min-w-0 w-full">
                       <div className="bg-card rounded-lg min-w-0 w-full">{children}</div>
                     </Card>
+                    <Byline />
                   </div>
                 </div>
               </SidebarInset>

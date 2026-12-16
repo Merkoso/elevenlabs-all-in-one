@@ -22,7 +22,7 @@ export default function EmptyState() {
           Create an agent in the ElevenLabs dashboard
         </p>
         <Button
-          onClick={() => window.open('https://elevenlabs.io/app/conversational-ai', '_blank')}
+          onClick={() => window.open('https://elevenlabs.io/app/conversational-ai', '_blank', 'noopener,noreferrer')}
           className="mt-6"
         >
           Create Agent

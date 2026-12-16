@@ -14,6 +14,7 @@ type AudioPlayerProps = {
 
 export function AudioPlayer({ src, className }: AudioPlayerProps) {
   const audioRef = useRef<HTMLAudioElement>(null);
+  const [playbackFailed, setPlaybackFailed] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -48,10 +49,11 @@ export function AudioPlayer({ src, className }: AudioPlayerProps) {
       setIsPlaying(false);
     } else {
       try {
+        setPlaybackFailed(false);
         await audio.play();
         setIsPlaying(true);
-      } catch (error) {
-        console.error('Error playing audio:', error);
+      } catch {
+        setPlaybackFailed(true);
       }
     }
   };
@@ -100,9 +102,11 @@ export function AudioPlayer({ src, className }: AudioPlayerProps) {
     <div className={cn('space-y-3', className)}>
       <audio ref={audioRef} src={src} preload="metadata" />
 
+      {playbackFailed && <p role="alert">Playback failed. Try the MP3 download.</p>}
       {/* Progress Bar */}
       <div className="space-y-1">
         <Slider
+          aria-label="Seek"
           value={[currentTime]}
           max={duration || 100}
           step={0.1}
@@ -121,6 +125,8 @@ export function AudioPlayer({ src, className }: AudioPlayerProps) {
           <Button
             variant="ghost"
             size="sm"
+            type="button"
+            aria-label={isPlaying ? 'Pause' : 'Play'}
             onClick={togglePlay}
             className="h-8 w-8 p-0 text-white hover:bg-white/10"
           >
@@ -132,12 +138,15 @@ export function AudioPlayer({ src, className }: AudioPlayerProps) {
           <Button
             variant="ghost"
             size="sm"
+            type="button"
+            aria-label={isMuted ? 'Unmute' : 'Mute'}
             onClick={toggleMute}
             className="h-8 w-8 p-0 text-white hover:bg-white/10"
           >
             <VolumeXIcon className="h-4 w-4" />
           </Button>
           <Slider
+            aria-label="Volume"
             value={[isMuted ? 0 : volume]}
             max={1}
             step={0.01}

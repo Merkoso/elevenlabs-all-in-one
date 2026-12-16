@@ -2,26 +2,26 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { toast } from 'sonner';
-import { 
-  Volume2, 
+import {
+  Volume2,
   VolumeX,
-  RefreshCw, 
-  Sliders, 
-  Download, 
-  Sparkles, 
-  Plus, 
-  Trash, 
-  Info, 
-  Lock, 
-  Unlock, 
-  FileAudio, 
-  FolderOpen, 
-  Upload, 
-  Settings, 
-  Layers, 
+  RefreshCw,
+  Sliders,
+  Download,
+  Sparkles,
+  Plus,
+  Trash,
+  Info,
+  Lock,
+  Unlock,
+  FileAudio,
+  FolderOpen,
+  Upload,
+  Settings,
+  Layers,
   MessageSquare,
-  X, 
-  Search, 
+  X,
+  Search,
   Star,
   Activity,
   History,
@@ -59,20 +59,27 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  DropdownMenuSeparator
+
 } from '@/components/ui/dropdown-menu';
 import { getVoices, getVoice } from '@/app/actions/manage-voices';
 import { getModels, ElevenLabsModel } from '@/app/actions/manage-models';
 import { generateSpeechWorkbench, TtsWorkbenchRequest } from '@/app/actions/create-speech-workbench';
-import { generateSpeechToSpeech, StsWorkbenchResponse } from '@/app/actions/create-speech-to-speech';
+import { generateSpeechToSpeech } from '@/app/actions/create-speech-to-speech';
 import { createDialogueWorkbench, DialogueLineInput } from '@/app/actions/create-dialogue-workbench';
-import { getStoragePath, clearCache } from '@/app/actions/manage-audio';
+import { DEFAULT_MODELS, getModelCapabilities, estimateCredits } from '@/lib/models';
+import { useTheme } from 'next-themes'
+import { StoragePanel } from '@/components/storage-panel';
+import { LongformStudio } from '@/components/longform-studio';
+import { LocalPlayer, PendingRequests, downloadTake, Timings } from '@/components/render-history';
+import { useLocalDraft } from '@/hooks/use-local-draft';
+import { updateAssemblyLocal } from '@/lib/client-db';
+import { submitRender, downloadBlob, type RenderInput } from '@/lib/render-queue';
+import { assemble } from '@/lib/assemble';
 import { useKey } from '@/components/key-provider';
-import { 
-  getGenerationsLocal, 
-  saveGenerationLocal, 
-  clearGenerationsLocal,
-  deleteGenerationLocal,
+import {
+  getHistoryMetadataLocal, deleteGenerationsLocal, selectBestTakeLocal, toggleStarLocal,
+  type ClientHistoryItem,
+
   getCustomVoicesLocal,
   saveCustomVoiceLocal,
   deleteCustomVoiceLocal,
@@ -81,7 +88,7 @@ import {
   getProjectsLocal,
   saveProjectLocal,
   deleteProjectLocal,
-  updateGenerationLocal,
+
   type ClientProject
 } from '@/lib/client-db';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -98,47 +105,29 @@ function formatBytes(bytes: number, decimals = 1) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 }
 
-type HistoryItem = {
-  id: string;
-  type: 'tts' | 'dialogue' | 'chunked' | 'sts' | 'sts-batch';
-  text: string;
-  voiceId: string;
-  voiceName: string;
-  modelId: string;
-  seed: number | null;
-  stability: number;
-  similarityBoost: number;
-  style: number;
-  speed: number;
-  useSpeakerBoost: boolean;
-  outputFormat: string;
-  applyTextNormalization: string;
-  requestId: string | null;
-  characterCost: number | null;
-  filename: string;
-  audioUrl: string;
-  alignmentFilename?: string | null;
-  processingTimeMs: number;
-  sizeBytes: number;
-  createdAt: string;
-  existsOnServer?: boolean;
-  dialogueLines?: { text: string; voiceId: string }[];
-  chunkText?: string;
-  chunks?: string[];
-  projectId?: string | null;
-  groupId?: string | null;
-  takeNumber?: number;
-  batchItems?: {
-    id: string;
-    originalName: string;
-    filename: string;
-    audioUrl: string;
-    voiceId: string;
-    voiceName: string;
-    processingTimeMs: number;
-    sizeBytes: number;
-  }[];
-};
+type HistoryItem = ClientHistoryItem;
+type Rendered = HistoryItem & {audioUrl:string; saved:boolean};
+const errorMessage = (e:unknown) => e instanceof Error ? e.message : 'Operation failed';
+function read(key:string) {try {return localStorage.getItem(key)}catch{return null}}
+function listOf<T>(key:string,accept:(item:T)=>boolean):T[] {
+  try {
+    const list=JSON.parse(read('tts-workbench-'+key) || '[]')
+    return Array.isArray(list) ? list.filter(i=>i!=null && accept(i)) : []
+  } catch {return []}
+}
+function validFraction(v:string|null, fallback:number){
+  return v!==null && Number.isFinite(+v) && +v>=0 && +v<=1?+v:fallback
+}
+const ids = ['expressive','chunking','dialogue','voice2voice','history','assembly'] as const
+const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0]
+function blobString(file:Blob): Promise<string> {
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader()
+    reader.onerror=()=>reject(Error('Failed to read audio'))
+    reader.onload=()=>resolve(String(reader.result).split(',')[1])
+    reader.readAsDataURL(file)
+  })
+}
 
 interface CustomVoice {
   voiceId: string;
@@ -180,7 +169,7 @@ const EMOTION_TAGS = [
   { label: '🤫 Whispers', tag: '[whispers]' },
   { label: '😮 Sighs', tag: '[sighs]' },
   { label: '⏱️ Pause', tag: '[short pause]' },
-  
+
   // Educational & Reassurance (For Children & Helpers)
   { label: '⚠️ Gentle Warning', tag: '[gentle warning, cautionary tone]' },
   { label: '🚀 Inspiring', tag: '[inspiring and confident]' },
@@ -202,24 +191,14 @@ const OUTPUT_FORMATS = [
   { value: 'opus_48000_128', label: 'Opus 128kbps' }
 ];
 
-const DEFAULT_FALLBACK_MODELS: ElevenLabsModel[] = [
-  { model_id: 'eleven_v4', name: 'Eleven v4', can_do_text_to_speech: true, can_use_style: false, can_use_speaker_boost: false },
-  { model_id: 'eleven_v4_turbo', name: 'Eleven v4 Turbo', can_do_text_to_speech: true, can_use_style: false, can_use_speaker_boost: false },
-  { model_id: 'eleven_v3', name: 'Eleven v3 🔥', can_do_text_to_speech: true } as ElevenLabsModel,
-  { model_id: 'eleven_multilingual_v2', name: 'Eleven Multilingual v2', can_do_text_to_speech: true } as ElevenLabsModel,
-  { model_id: 'eleven_turbo_v2_5', name: 'Eleven Turbo v2.5', can_do_text_to_speech: true } as ElevenLabsModel,
-  { model_id: 'eleven_multilingual_sts_v2', name: 'Eleven Multilingual STS v2', can_do_text_to_speech: true, can_do_voice_conversion: true } as ElevenLabsModel,
-  { model_id: 'eleven_english_sts_v2', name: 'Eleven English STS v2', can_do_text_to_speech: true, can_do_voice_conversion: true } as ElevenLabsModel
-];
-
 export default function TextToSpeechPage() {
   const [apiKey, setKey] = useKey();
-  
+
   // Navigation Tabs
   const [activeTab, setActiveTab] = useState<'expressive' | 'chunking' | 'dialogue' | 'voice2voice' | 'assembly' | 'history'>('expressive');
-  
+
   // Custom UI/UX States
-  const [isApiKeyMissing, setIsApiKeyMissing] = useState<boolean>(false);
+  const isApiKeyMissing = !apiKey;
   const [showFavoritesOnly, setShowFavoritesOnly] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -235,13 +214,11 @@ export default function TextToSpeechPage() {
   const [removeBackgroundNoise, setRemoveBackgroundNoise] = useState<boolean>(false);
   const [isConvertingSTS, setIsConvertingSTS] = useState<boolean>(false);
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const mediaRecorderRef = useRef<any>(null);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const audioChunksRef = useRef<any>([]);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const recordingTimerRef = useRef<any>(null);
-  
+  const recordingRequested=useRef(false)
+  const mediaRecorderRef = useRef<MediaRecorder|null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval>|null>(null);
+
   const stsSourceAudioRef = useRef<HTMLAudioElement | null>(null);
   const stsResultAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -259,18 +236,18 @@ export default function TextToSpeechPage() {
 
   // Voice-to-Voice Batch Mode State
   const [stsMode, setStsMode] = useState<'single' | 'batch'>('single');
-  
+
   type StsBatchItem = {
     id: string;
     file: File;
     sourceUrl: string;
-    sourceBase64: string;
+
     fileName: string;
     fileSizeFormatted: string;
     fileType: string;
     status: 'pending' | 'processing' | 'success' | 'error' | 'skipped';
     errorMsg?: string;
-    result?: StsWorkbenchResponse & { voiceName: string };
+    result?: Rendered;
     overrideVoiceId?: string;
     selectedForZip?: boolean;
     approved?: boolean;
@@ -302,20 +279,11 @@ export default function TextToSpeechPage() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!isProcessingBatch) return;
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [isProcessingBatch]);
-  
+
   // Core Data
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [voices, setVoices] = useState<any[]>([]);
-  const [models, setModels] = useState<ElevenLabsModel[]>(DEFAULT_FALLBACK_MODELS);
+  const [models, setModels] = useState<ElevenLabsModel[]>(DEFAULT_MODELS);
   // Automatic persistence handlers
   const safeSetLocalStorage = useCallback((key: string, value: string) => {
     try {
@@ -337,17 +305,37 @@ export default function TextToSpeechPage() {
   }, []);
 
   // Models State (Per-Tab Isolation)
-  const [ttsModelId, setTtsModelId] = useState<string>('eleven_v3');
+  const [ttsModelId, setTtsModelId] = useState<string>("eleven_v4");
   const [v2vModelId, setV2vModelId] = useState<string>('eleven_multilingual_sts_v2');
-  const [storagePath, setStoragePath] = useState<string>('Loading...');
-
-  const selectedModelId = activeTab === 'voice2voice' ? v2vModelId : ttsModelId;
-  const isV4Model = selectedModelId === 'eleven_v4' || selectedModelId === 'eleven_v4_turbo';
+  const [dialogueModelId,setDialogueModelId]=useState('eleven_v3')
+  const [language,setLanguage]=useState('')
+  const [clone,setClone]=useState('')
+  const [dictionary,setDictionary]=useState('')
+  const [dictionaryVersion,setDictionaryVersion]=useState('')
+  const [creditCap,setCreditCap]=useState('')
+  const [historySearch,setHistorySearch]=useState('')
+  const [historyLimit,setHistoryLimit]=useState(24)
+  const [longOpened,setLongOpened]=useState(false)
+  const [transferId,setTransferId]=useState(0)
+  const [initialJobId,setInitialJobId]=useState<string|null>(null)
+  useEffect(()=>{ if(activeTab==='chunking')setLongOpened(true) },[activeTab])
+  const selectedModelId = activeTab === 'voice2voice' ? v2vModelId : activeTab==='dialogue'?dialogueModelId:ttsModelId;
+  const model=models.find(m=>m.model_id===selectedModelId)
+  const cap=getModelCapabilities(selectedModelId,model)
+  const isDialogue=activeTab==='dialogue'
+  const filteredModels=models.filter(m=>{
+    const c=getModelCapabilities(m.model_id,m)
+    return activeTab==='voice2voice'?c.sts:isDialogue?c.dialogue:c.tts
+  })
+  const missingModel=!filteredModels.some(m=>m.model_id===selectedModelId)
 
   const handleModelChange = (modelId: string) => {
     if (activeTab === 'voice2voice') {
       setV2vModelId(modelId);
       safeSetLocalStorage('tts-workbench-v2v-model-id', modelId);
+     } else if (activeTab==='dialogue'){
+      setDialogueModelId(modelId)
+      safeSetLocalStorage('tts-workbench-dialogue-model-id',modelId)
     } else {
       setTtsModelId(modelId);
       safeSetLocalStorage('tts-workbench-tts-model-id', modelId);
@@ -360,7 +348,7 @@ export default function TextToSpeechPage() {
   const [dialogueVoiceId, setDialogueVoiceId] = useState<string>('');
   const [v2vVoiceId, setV2vVoiceId] = useState<string>('');
 
-  const selectedVoiceId = 
+  const selectedVoiceId =
     activeTab === 'voice2voice' ? v2vVoiceId :
     activeTab === 'chunking' ? chunkingVoiceId :
     activeTab === 'dialogue' ? dialogueVoiceId :
@@ -385,7 +373,7 @@ export default function TextToSpeechPage() {
   const setSelectedVoiceId = useCallback((voiceId: string) => {
     handleVoiceSelect(voiceId);
   }, [handleVoiceSelect]);
-  
+
   // Generation Params
   const [text, setText] = useState<string>('');
   const [stability, setStability] = useState<number>(0.55);
@@ -398,9 +386,9 @@ export default function TextToSpeechPage() {
   const [takesCount, setTakesCount] = useState<number>(1);
   const [outputFormat, setOutputFormat] = useState<string>('mp3_44100_128');
   const [applyTextNormalization, setApplyTextNormalization] = useState<'auto' | 'on' | 'off'>('auto');
-  const [withTimestamps, setWithTimestamps] = useState<boolean>(false);
+  const [withTimestamps, setWithTimestamps] = useState<boolean>(true);
   const generateId = () => Math.random().toString(36).substring(2, 9);
-  
+
   const [dialogueLines, setDialogueLines] = useState<(DialogueLineInput & { id: string })[]>([
     { id: generateId(), text: '', voiceId: '' }
   ]);
@@ -432,21 +420,34 @@ export default function TextToSpeechPage() {
     dragItem.current = null;
     dragOverItem.current = null;
   };
-  
+
   // Chunking Tab State
   const [chunkText, setChunkText] = useState<string>('');
-  const [chunks, setChunks] = useState<string[]>([]);
-  const [splitMethod, setSplitMethod] = useState<'paragraphs' | 'lines' | 'sentences' | 'smart'>('paragraphs');
-  const [isGeneratingChunks, setIsGeneratingChunks] = useState<boolean>(false);
-  
+
+
   // Loading & Generation Status
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [voicesLoading, setVoicesLoading] = useState<boolean>(true);
   const [modelsLoading, setModelsLoading] = useState<boolean>(true);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const [currentResult, setCurrentResult] = useState<any | null>(null);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const [currentTakesResults, setCurrentTakesResults] = useState<any[]>([]);
+  const [currentResult, setCurrentResult] = useState<Rendered|null>(null)
+  const [currentTakesResults, setCurrentTakesResults] = useState<Rendered[]>([])
+  const busyRef=useRef(false)
+  const sourceMime=useRef('')
+  const busy=isProcessingBatch||isGenerating||isConvertingSTS||!!regeneratingItemId
+  const mounted=useRef(true)
+  const retained=useRef(new Set<string>())
+  useEffect(()=>{
+    const live=new Set([currentResult?.audioUrl, ...currentTakesResults.map(t=>t.audioUrl),stsSourceAudioUrl,
+      ...stsBatchItems.flatMap(t=>[t.result?.audioUrl,t.sourceUrl])].filter((v):v is string=>!!v))
+    retained.current.forEach(url=>{if(!live.has(url))URL.revokeObjectURL(url)})
+    retained.current=live
+  },[currentResult,currentTakesResults,stsBatchItems,stsSourceAudioUrl])
+  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;retained.current.forEach(url=>URL.revokeObjectURL(url))
+    previewAudioRef.current?.pause()
+    if(recordingTimerRef.current)clearInterval(recordingTimerRef.current)
+    const recorder=mediaRecorderRef.current as MediaRecorder|null
+    if(recorder){recorder.onstop=null;recorder.stream.getTracks().forEach(track=>track.stop())}
+  }},[])
 
   // Rate Limit & Auth Errors
   const [rateLimitSeconds, setRateLimitSeconds] = useState<number>(0);
@@ -461,16 +462,19 @@ export default function TextToSpeechPage() {
     }
   }, [rateLimitSeconds]);
 
-  const handleApiError = (errStr: string) => {
-    if (errStr.includes('(401)')) {
-      setShowAuthModal(true);
-      return true;
+  useEffect(()=>{
+    const sync=()=>setRateLimitSeconds(Math.max(0,Math.ceil((Number(read('workbench:cooldown'))-Date.now())/1000))||0)
+    sync()
+    window.addEventListener('storage',sync)
+    return ()=>window.removeEventListener('storage',sync)
+  },[])
+  const handleApiError=(error:string,delay?:number|null)=>{
+    if(/\b401\b/.test(error))setShowAuthModal(true)
+    if(delay || /\b429\b/.test(error)){
+      const ms=Math.max(delay||3000,1000)
+      setRateLimitSeconds(Math.ceil(ms/1000))
+      safeSetLocalStorage('workbench:cooldown',String(Math.max(Number(read('workbench:cooldown'))||0,Date.now()+ms)))
     }
-    if (errStr.includes('(429)')) {
-      setRateLimitSeconds(3);
-      return true;
-    }
-    return false;
   };
 
   // UI Helpers
@@ -502,204 +506,54 @@ export default function TextToSpeechPage() {
   const [isAddingTag, setIsAddingTag] = useState<boolean>(false);
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [themeColor, setThemeColor] = useState<'zinc' | 'purple' | 'green' | 'blue' | 'amber'>('zinc');
+  const {setTheme}=useTheme()
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>('dark');
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
 
-  useEffect(() => {
-    if (isLoaded && typeof window !== 'undefined') {
-      (window as unknown as { __isLoaded?: boolean }).__isLoaded = true;
-    }
-  }, [isLoaded]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      (window as unknown as { __testHelpers?: Record<string, unknown> }).__testHelpers = {
-        setStability,
-        setSimilarityBoost,
-        setText,
-        setSeed,
-        setIsSeedLocked,
-        setTakesCount
-      };
-    }
-  }, [stability, similarityBoost, text, seed, isSeedLocked, takesCount]);
-  const [globalVolume, setGlobalVolume] = useState<number>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('elevenlabs-global-volume');
-      return saved ? parseFloat(saved) : 1.0;
-    }
-    return 1.0;
-  });
-  const [previousVolume, setPreviousVolume] = useState<number>(1.0);
-
-  // Refs to store latest states for synchronous save on beforeunload
-  const textRef = useRef(text);
-  const selectedVoiceIdRef = useRef(selectedVoiceId);
-  const stabilityRef = useRef(stability);
-  const similarityBoostRef = useRef(similarityBoost);
-  const seedRef = useRef(seed);
-  const isSeedLockedRef = useRef(isSeedLocked);
-  const takesCountRef = useRef(takesCount);
-  const dialogueLinesRef = useRef(dialogueLines);
-  const chunkTextRef = useRef(chunkText);
-  const activeTabRef = useRef(activeTab);
-
-  // Sync refs when states change
-  useEffect(() => { textRef.current = text; }, [text]);
-  useEffect(() => { selectedVoiceIdRef.current = selectedVoiceId; }, [selectedVoiceId]);
-  useEffect(() => { stabilityRef.current = stability; }, [stability]);
-  useEffect(() => { similarityBoostRef.current = similarityBoost; }, [similarityBoost]);
-  useEffect(() => { seedRef.current = seed; }, [seed]);
-  useEffect(() => { isSeedLockedRef.current = isSeedLocked; }, [isSeedLocked]);
-  useEffect(() => { takesCountRef.current = takesCount; }, [takesCount]);
-  useEffect(() => { dialogueLinesRef.current = dialogueLines; }, [dialogueLines]);
-  useEffect(() => { chunkTextRef.current = chunkText; }, [chunkText]);
-  useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
-
-  // Automatic persistence handlers
-
-  // Immediate saves
-  useEffect(() => {
-    if (!isLoaded) return;
-    if (selectedVoiceId) safeSetLocalStorage('tts-workbench-selected-voice-id', selectedVoiceId);
-  }, [selectedVoiceId, safeSetLocalStorage, isLoaded]);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    safeSetLocalStorage('tts-workbench-seed-locked', JSON.stringify(isSeedLocked));
-  }, [isSeedLocked, safeSetLocalStorage, isLoaded]);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    safeSetLocalStorage('tts-workbench-takes-count', takesCount.toString());
-  }, [takesCount, safeSetLocalStorage, isLoaded]);
-
-  // Debounced saves to prevent blocking main thread
-  useEffect(() => {
-    if (!isLoaded) return;
-    const timer = setTimeout(() => {
-      safeSetLocalStorage('tts-workbench-text', text);
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [text, safeSetLocalStorage, isLoaded]);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    const timer = setTimeout(() => {
-      safeSetLocalStorage('tts-workbench-dialogue-lines', JSON.stringify(dialogueLines));
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [dialogueLines, safeSetLocalStorage, isLoaded]);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    const timer = setTimeout(() => {
-      safeSetLocalStorage('tts-workbench-chunk-text', chunkText);
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [chunkText, safeSetLocalStorage, isLoaded]);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    safeSetLocalStorage('tts-workbench-active-tab', activeTab);
-    if (activeTab === 'voice2voice') {
-      setCurrentTakesResults([]);
-    }
-  }, [activeTab, safeSetLocalStorage, isLoaded]);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    const timer = setTimeout(() => {
-      safeSetLocalStorage('tts-workbench-stability', stability.toString());
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [stability, safeSetLocalStorage, isLoaded]);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    const timer = setTimeout(() => {
-      safeSetLocalStorage('tts-workbench-similarity', similarityBoost.toString());
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [similarityBoost, safeSetLocalStorage, isLoaded]);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    const timer = setTimeout(() => {
-      safeSetLocalStorage('tts-workbench-seed', seed);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [seed, safeSetLocalStorage, isLoaded]);
-
-  // BeforeUnload synchronous flush
-  useEffect(() => {
-    const handleBeforeUnload = () => {
-      if (!isLoaded) return;
-      try {
-        localStorage.setItem('tts-workbench-text', textRef.current);
-        localStorage.setItem('tts-workbench-selected-voice-id', selectedVoiceIdRef.current);
-        localStorage.setItem('tts-workbench-stability', stabilityRef.current.toString());
-        localStorage.setItem('tts-workbench-similarity', similarityBoostRef.current.toString());
-        localStorage.setItem('tts-workbench-seed', seedRef.current);
-        localStorage.setItem('tts-workbench-seed-locked', JSON.stringify(isSeedLockedRef.current));
-        localStorage.setItem('tts-workbench-takes-count', takesCountRef.current.toString());
-        localStorage.setItem('tts-workbench-dialogue-lines', JSON.stringify(dialogueLinesRef.current));
-        localStorage.setItem('tts-workbench-chunk-text', chunkTextRef.current);
-        localStorage.setItem('tts-workbench-active-tab', activeTabRef.current);
-      } catch (e) {
-        console.warn('Failed to save settings synchronously on close:', e);
-      }
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [isLoaded]);
-
-  // Multi-tab synchronization (via 'storage' event listener)
-  useEffect(() => {
-    const handleStorageEvent = (e: StorageEvent) => {
-      if (!e.newValue) return;
-      try {
-        switch (e.key) {
-          case 'tts-workbench-text':
-            if (e.newValue !== textRef.current) setText(e.newValue);
-            break;
-          case 'tts-workbench-selected-voice-id':
-            if (e.newValue !== selectedVoiceIdRef.current) setSelectedVoiceId(e.newValue);
-            break;
-          case 'tts-workbench-stability':
-            const valStability = parseFloat(e.newValue);
-            if (!isNaN(valStability) && valStability !== stabilityRef.current) setStability(valStability);
-            break;
-          case 'tts-workbench-similarity':
-            const valSimilarity = parseFloat(e.newValue);
-            if (!isNaN(valSimilarity) && valSimilarity !== similarityBoostRef.current) setSimilarityBoost(valSimilarity);
-            break;
-          case 'tts-workbench-seed':
-            if (e.newValue !== seedRef.current) setSeed(e.newValue);
-            break;
-          case 'tts-workbench-seed-locked':
-            const valLocked = JSON.parse(e.newValue);
-            if (valLocked !== isSeedLockedRef.current) setIsSeedLocked(valLocked);
-            break;
-          case 'tts-workbench-takes-count':
-            const valTakes = parseInt(e.newValue, 10);
-            if (!isNaN(valTakes) && valTakes !== takesCountRef.current) {
-              setTakesCount(Math.max(1, Math.min(10, valTakes)));
-            }
-            break;
-          default:
-            break;
-        }
-      } catch (err) {
-        console.error('Failed to handle multi-tab storage sync:', err);
-      }
-    };
-    window.addEventListener('storage', handleStorageEvent);
-    return () => window.removeEventListener('storage', handleStorageEvent);
-  }, [setSelectedVoiceId]);
-
-  useEffect(() => {
-    localStorage.setItem('elevenlabs-global-volume', globalVolume.toString());
+  const [globalVolume,setGlobalVolume]=useState(1)
+  const [previousVolume,setPreviousVolume]=useState(1)
+  const draft=useLocalDraft({key:'tts-workbench-text',value:text,apply:setText,enabled:isLoaded})
+  const linesDraft=useLocalDraft({key:'tts-workbench-dialogue-lines',value:JSON.stringify(dialogueLines.map(({text,voiceId})=>({text,voiceId}))),enabled:isLoaded,
+    apply:v=>{
+      const lines=v?JSON.parse(v):[{text:'',voiceId:dialogueVoiceId}]
+      if(!Array.isArray(lines)||!lines.length||!lines.every(l=>typeof l?.text==='string'&&typeof l.voiceId==='string'))throw Error('Invalid draft')
+      setDialogueLines(lines.map(l=>({...l,id:nanoid()})))
+    }})
+  const [longDraft,setLongDraft]=useState(false)
+  const warnOnExit=busy||isRecording||currentResult?.saved===false||stsBatchItems.some(t=>t.result?.saved===false)
+  useEffect(()=>{
+    if(!warnOnExit)return
+    const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue=''}
+    window.addEventListener('beforeunload',warn)
+    return ()=>window.removeEventListener('beforeunload',warn)
+  },[warnOnExit])
+  const [longBusy,setLongBusy]=useState(false)
+  const [zeroRetention,setZeroRetention]=useState(false)
+  useEffect(()=>{
+    if(!isLoaded)return
+    safeSetLocalStorage('tts-workbench-active-tab',activeTab)
+  },[activeTab,isLoaded,safeSetLocalStorage])
+  useEffect(()=>{
+    if(isLoaded && selectedVoiceId)safeSetLocalStorage('tts-workbench-selected-voice-id',selectedVoiceId)
+  },[selectedVoiceId,isLoaded,safeSetLocalStorage])
+  useEffect(()=>{
+    if(!isLoaded)return
+    safeSetLocalStorage('tts-workbench-stability',String(stability))
+    safeSetLocalStorage('tts-workbench-similarity',String(similarityBoost))
+    safeSetLocalStorage('tts-workbench-seed',seed)
+    safeSetLocalStorage('tts-workbench-seed-locked',String(isSeedLocked))
+    safeSetLocalStorage('tts-workbench-takes-count',String(takesCount))
+  },[stability,similarityBoost,seed,isSeedLocked,takesCount,isLoaded,safeSetLocalStorage])
+  useEffect(()=>{
+    if(!isLoaded)return
+    safeSetLocalStorage('tts-workbench-preferences',JSON.stringify({style,speed,boost:useSpeakerBoost,format:outputFormat,
+      normalization:applyTextNormalization,timings:withTimestamps,language,clone,dictionary,version:dictionaryVersion}))
+  },[isLoaded,style,speed,useSpeakerBoost,outputFormat,applyTextNormalization,withTimestamps,language,clone,dictionary,dictionaryVersion,safeSetLocalStorage])
+  useEffect(()=>{
+    if(isLoaded&&isSeedLocked&&seed==='')setSeed(String(randomSeed()))
+  },[isLoaded,isSeedLocked,seed])
+  useEffect(()=>{
+    if(isLoaded)safeSetLocalStorage('elevenlabs-global-volume',String(globalVolume))
     const audios = document.querySelectorAll('audio');
     audios.forEach((audio) => {
       audio.volume = globalVolume;
@@ -707,7 +561,7 @@ export default function TextToSpeechPage() {
     if (previewAudioRef.current) {
       previewAudioRef.current.volume = globalVolume;
     }
-  }, [globalVolume]);
+  }, [isLoaded,globalVolume,safeSetLocalStorage]);
 
   useEffect(() => {
     const handleAudioPlay = (e: Event) => {
@@ -724,7 +578,7 @@ export default function TextToSpeechPage() {
 
   // Automatically select a default voice for dialogue lines if none is selected
   useEffect(() => {
-    if (selectedVoiceId) {
+    if (selectedVoiceId && isDialogue) {
       setDialogueLines(prev => {
         if (prev.some(l => !l.voiceId)) {
           return prev.map(l => l.voiceId ? l : { ...l, voiceId: selectedVoiceId });
@@ -732,428 +586,137 @@ export default function TextToSpeechPage() {
         return prev;
       });
     }
-  }, [selectedVoiceId]);
+  }, [selectedVoiceId,isDialogue]);
 
-  const [isExportingWorkspace, setIsExportingWorkspace] = useState<boolean>(false);
-  const [isHosted, setIsHosted] = useState<boolean>(false);
   const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
   const [bulkImportText, setBulkImportText] = useState<string>('');
-  
+
   useEffect(() => {
     setVoiceListLimit(80);
   }, [voiceSearch]);
-  
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
-  const workspaceFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Load Voices, Models, Path and History
-  useEffect(() => {
-    async function loadData() {
-      setIsApiKeyMissing(false);
-      setVoicesLoading(true);
-      setModelsLoading(true);
-
-      // --- SYNCHRONOUS LOCAL STORAGE LOAD ---
-      // Load Favorites
-      const savedFavs = localStorage.getItem('tts-workbench-favorites');
-      if (savedFavs) {
-        setFavoriteVoices(JSON.parse(savedFavs));
-      }
-
-      // Load Snippets
-      const savedSnippets = localStorage.getItem('tts-workbench-snippets');
-      if (savedSnippets) {
-        setSnippets(JSON.parse(savedSnippets));
-      } else {
-        const defaultSnippets = [
-          { id: '1', title: 'Expressive Tag', text: 'This is a [happy, laughing] amazing day!' },
-          { id: '2', title: 'IPA Phonetics', text: 'My name is George /dʒɔːdʒ/.' },
-          { id: '3', title: 'Whisper Tag', text: 'Wait... [whispering] did you hear that?' }
-        ];
-        setSnippets(defaultSnippets);
-        localStorage.setItem('tts-workbench-snippets', JSON.stringify(defaultSnippets));
-      }
-
-      // Load Custom Steering Tags
-      const savedCustomTags = localStorage.getItem('tts-workbench-custom-tags');
-      if (savedCustomTags) {
-        setCustomTags(JSON.parse(savedCustomTags));
-      }
-
-      // Load Zen Mode
-      const savedZen = localStorage.getItem('tts-workbench-zen-mode');
-      if (savedZen) {
-        setZenMode(JSON.parse(savedZen));
-      }
-
-      // Load Starred takes
-      const savedStarred = localStorage.getItem('tts-workbench-starred-takes');
-      if (savedStarred) {
-        try {
-          setStarredTakeIds(JSON.parse(savedStarred));
-        } catch (e) {
-          console.error(e);
-        }
-      }
-
-      // Load Zoom Level
-      const savedZoom = localStorage.getItem('tts-workbench-zoom-level');
-      if (savedZoom) {
-        const parsed = parseInt(savedZoom, 10);
-        if (!isNaN(parsed)) {
-          setZoomLevel(parsed);
-          document.documentElement.style.fontSize = `${(parsed / 100) * 16}px`;
-        }
-      }
-
-      // Load Theme Color & Mode
-      const savedThemeColor = localStorage.getItem('tts-workbench-theme-color');
-      const savedThemeMode = localStorage.getItem('tts-workbench-theme-mode');
-      
-      const activeColor = (savedThemeColor as 'zinc' | 'purple' | 'green' | 'blue' | 'amber') || 'zinc';
-      const activeMode = (savedThemeMode as 'light' | 'dark') || 'dark';
-      
-      setThemeColor(activeColor);
-      setThemeMode(activeMode);
-      
-      const html = document.documentElement;
-      html.classList.remove('theme-purple', 'theme-green', 'theme-blue', 'theme-amber');
-      if (activeColor !== 'zinc') {
-        html.classList.add(`theme-${activeColor}`);
-      }
-      
-      if (activeMode === 'dark') {
-        html.classList.add('dark');
-      } else {
-        html.classList.remove('dark');
-      }
-
-      // Load Generative and Voice Settings
-      try {
-        const savedText = localStorage.getItem('tts-workbench-text');
-        if (savedText) setText(savedText);
-
-        const legacySavedVoice = localStorage.getItem('tts-workbench-selected-voice-id');
-
-        const savedExpressiveVoice = localStorage.getItem('tts-workbench-voice-expressive') || legacySavedVoice;
-        if (savedExpressiveVoice) setExpressiveVoiceId(savedExpressiveVoice);
-
-        const savedChunkingVoice = localStorage.getItem('tts-workbench-voice-chunking') || legacySavedVoice;
-        if (savedChunkingVoice) setChunkingVoiceId(savedChunkingVoice);
-
-        const savedDialogueVoice = localStorage.getItem('tts-workbench-voice-dialogue') || legacySavedVoice;
-        if (savedDialogueVoice) setDialogueVoiceId(savedDialogueVoice);
-
-        const savedV2vVoice = localStorage.getItem('tts-workbench-voice-v2v') || legacySavedVoice;
-        if (savedV2vVoice) setV2vVoiceId(savedV2vVoice);
-
-        const savedTtsModel = localStorage.getItem('tts-workbench-tts-model-id');
-        if (savedTtsModel) setTtsModelId(savedTtsModel);
-
-        const savedV2vModel = localStorage.getItem('tts-workbench-v2v-model-id');
-        if (savedV2vModel) setV2vModelId(savedV2vModel);
-
-        const savedStability = localStorage.getItem('tts-workbench-stability');
-        if (savedStability !== null) setStability(parseFloat(savedStability));
-
-        const savedSimilarity = localStorage.getItem('tts-workbench-similarity');
-        if (savedSimilarity !== null) setSimilarityBoost(parseFloat(savedSimilarity));
-
-        const savedSeed = localStorage.getItem('tts-workbench-seed');
-        if (savedSeed) setSeed(savedSeed);
-
-        const savedSeedLocked = localStorage.getItem('tts-workbench-seed-locked');
-        if (savedSeedLocked) setIsSeedLocked(JSON.parse(savedSeedLocked));
-
-        const savedTakesCount = localStorage.getItem('tts-workbench-takes-count');
-        if (savedTakesCount) {
-          const parsedCount = parseInt(savedTakesCount, 10);
-          if (!isNaN(parsedCount)) {
-            setTakesCount(Math.max(1, Math.min(10, parsedCount)));
-          }
-        }
-
-        const savedActiveTab = localStorage.getItem('tts-workbench-active-tab');
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        if (savedActiveTab) setActiveTab(savedActiveTab as any);
-
-        const savedChunkText = localStorage.getItem('tts-workbench-chunk-text');
-        if (savedChunkText) setChunkText(savedChunkText);
-
-        const savedDialogueLines = localStorage.getItem('tts-workbench-dialogue-lines');
-        if (savedDialogueLines) {
-          try {
-            const parsed = JSON.parse(savedDialogueLines);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              setDialogueLines(parsed.map((p: any) => ({ ...p, id: p.id || generateId() })));
-            }
-          } catch (err) {
-            console.warn('Failed to parse saved dialogue lines', err);
-          }
-        }
-      } catch (e) {
-        console.warn('Could not load generative parameters:', e);
-      }
-      // --- END SYNCHRONOUS LOCAL STORAGE LOAD ---
-
-      // 1. Fetch voices
-      try {
-        const vResult = await getVoices();
-        if (vResult.ok) {
-          let customVoices: CustomVoice[] = [];
-          try {
-            const storedVoices = await getCustomVoicesLocal();
-            customVoices = storedVoices.map((cv) => ({
-              ...cv,
-              isCustom: true
-            })) as CustomVoice[];
-          } catch (err) {
-            console.error('Failed to parse custom voices from IndexedDB:', err);
-          }
-
-          const apiVoices = vResult.value.voices || [];
-          const merged: (CustomVoice | typeof apiVoices[number])[] = [...apiVoices];
-          for (const cv of customVoices) {
-            if (!merged.some(v => v.voiceId === cv.voiceId)) {
-              merged.push(cv);
-            }
-          }
-
-          setVoices(merged);
-          if (merged.length > 0) {
-            const ensureValidVoice = (currentId: string, availableVoices: { voiceId: string }[]) => {
-              if (currentId && availableVoices.some(v => v.voiceId === currentId)) return currentId;
-              return availableVoices[0]?.voiceId || '';
-            };
-            setExpressiveVoiceId(prev => ensureValidVoice(prev, merged));
-            setChunkingVoiceId(prev => ensureValidVoice(prev, merged));
-            setDialogueVoiceId(prev => ensureValidVoice(prev, merged));
-            setV2vVoiceId(prev => ensureValidVoice(prev, merged));
-          }
-        } else {
-          const errStr = vResult.error || '';
-          const lowerErr = errStr.toLowerCase();
-          if (
-            lowerErr.includes('api key is missing') || 
-            lowerErr.includes('initialization failed') || 
-            lowerErr.includes('unauthorized') || 
-            lowerErr.includes('401') || 
-            lowerErr.includes('invalid')
-          ) {
-            setIsApiKeyMissing(true);
-            
-            let customVoices: CustomVoice[] = [];
-            try {
-              const storedVoices = await getCustomVoicesLocal();
-              customVoices = storedVoices.map((cv) => ({
-                ...cv,
-                isCustom: true
-              })) as CustomVoice[];
-            } catch (err) {
-              console.error('Failed to parse custom voices from IndexedDB:', err);
-            }
-            
-            const merged = [...DEFAULT_STATIC_VOICES];
-            for (const cv of customVoices) {
-              if (!merged.some(v => v.voiceId === cv.voiceId)) {
-                merged.push(cv);
-              }
-            }
-            setVoices(merged);
-            if (merged.length > 0) {
-              const ensureValidVoice = (currentId: string, availableVoices: { voiceId: string }[]) => {
-                if (currentId && availableVoices.some(v => v.voiceId === currentId)) return currentId;
-                return availableVoices[0]?.voiceId || '';
-              };
-              setExpressiveVoiceId(prev => ensureValidVoice(prev, merged));
-              setChunkingVoiceId(prev => ensureValidVoice(prev, merged));
-              setDialogueVoiceId(prev => ensureValidVoice(prev, merged));
-              setV2vVoiceId(prev => ensureValidVoice(prev, merged));
-            }
-          } else {
-            toast.error(`Voices Error: ${vResult.error}`);
-          }
-        }
-      } catch (err) {
-        console.error('Failed to load voices:', err);
-        toast.error('Network or server error loading voices');
-      } finally {
-        setVoicesLoading(false);
-      }
-
-      // 2. Fetch models
-      try {
-        const mResult = await getModels();
-        if (mResult.ok) {
-          const validModels = mResult.value.filter(
-            m => m.can_do_text_to_speech || m.can_do_voice_conversion || (typeof m.model_id === 'string' && (m.model_id.includes('sts') || m.model_id.includes('speech_to_speech')))
-          );
-          setModels(validModels);
-
-          setTtsModelId(prev => {
-            if (prev && validModels.some(m => m.model_id === prev)) return prev;
-            const hasV3 = validModels.some(m => m.model_id === 'eleven_v3');
-            return hasV3 ? 'eleven_v3' : (validModels.find(m => m.can_do_text_to_speech)?.model_id || 'eleven_v3');
-          });
-
-          setV2vModelId(prev => {
-            if (prev && validModels.some(m => m.model_id === prev)) return prev;
-            const firstSts = validModels.find(m => m.can_do_voice_conversion || (typeof m.model_id === 'string' && (m.model_id.includes('sts') || m.model_id.includes('speech_to_speech'))));
-            return firstSts ? firstSts.model_id : 'eleven_multilingual_sts_v2';
-          });
-        } else {
-          const errStr = mResult.error || '';
-          const lowerErr = errStr.toLowerCase();
-          if (
-            lowerErr.includes('api key is missing') || 
-            lowerErr.includes('initialization failed') || 
-            lowerErr.includes('unauthorized') || 
-            lowerErr.includes('401') || 
-            lowerErr.includes('invalid')
-          ) {
-            setIsApiKeyMissing(true);
-            setModels(DEFAULT_FALLBACK_MODELS);
-            setTtsModelId(prev => {
-              const stillExists = prev && DEFAULT_FALLBACK_MODELS.some(m => m.model_id === prev);
-              return stillExists ? prev : 'eleven_v3';
-            });
-            setV2vModelId(prev => {
-              const stillExists = prev && DEFAULT_FALLBACK_MODELS.some(m => m.model_id === prev);
-              return stillExists ? prev : 'eleven_multilingual_sts_v2';
-            });
-          } else {
-            toast.error(`Models Error: ${mResult.error}`);
-          }
-        }
-      } catch (err) {
-        console.error('Failed to load models:', err);
-        toast.error('Network or server error loading models');
-      } finally {
-        setModelsLoading(false);
-      }
-
-      // 3. Storage path
-      try {
-        const pResult = await getStoragePath();
-        if (pResult.ok) {
-          setStoragePath(pResult.value.path);
-        } else {
-          setStoragePath('Unavailable (Cloud Mode)');
-        }
-      } catch (err) {
-        console.error('Failed to load storage path:', err);
-        setStoragePath('Unavailable (Cloud Mode)');
-      }
-
-      // 4. IndexedDB history
-      try {
-        const localItems = await getGenerationsLocal();
-        const initialBestTakes: Record<string, string> = {};
-        const formattedItems = localItems.map(item => {
-          const url = URL.createObjectURL(item.audioBlob);
-          if (item.metadata.isBestTake && item.metadata.groupId) {
-            initialBestTakes[item.metadata.groupId] = item.metadata.id;
-          }
-          return {
-            ...item.metadata,
-            audioUrl: url,
-            existsOnServer: true
-          } as HistoryItem;
-        });
-        setHistoryItems(formattedItems);
-        setBestTakes(initialBestTakes);
-      } catch (e) {
-        console.error('Failed to load history from IndexedDB:', e);
-      }
-
-      // 4.5. Load Projects
-      try {
-        const localProjects = await getProjectsLocal();
-        setProjects(localProjects);
-        const lastActiveProjId = localStorage.getItem('tts-workbench-active-project-id');
-        if (lastActiveProjId) {
-          if (lastActiveProjId === 'all') {
-            setActiveProjectId(null);
-          } else if (localProjects.some(p => p.id === lastActiveProjId)) {
-            setActiveProjectId(lastActiveProjId);
-          }
-        }
-      } catch (e) {
-        console.error('Failed to load projects from IndexedDB:', e);
-      }
-
-      // 5. Detect hosting
-      if (typeof window !== 'undefined') {
-        const host = window.location.hostname;
-        setIsHosted(host !== 'localhost' && host !== '127.0.0.1');
-      }
-      
-      // (Synchronous local storage settings were moved to the top of loadData for instant paint)
-
-      // 7. Load Subscription Info
-      try {
-        const subResult = await getSubscriptionInfo();
-        if (subResult.ok) {
-          setSubInfo(subResult.value);
-        }
-      } catch (e) {
-        console.warn('Could not load subscription details:', e);
-      }
-
-      // 10. Request Persistent Storage
-      if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
-        navigator.storage.persist().then(persisted => {
-          if (persisted) {
-            console.log("Storage is persisted and protected from eviction.");
-          } else {
-            console.warn("Storage persistence denied by browser.");
-          }
-        }).catch(err => {
-          console.warn("Failed to request persistent storage:", err);
-        });
-      }
-      setIsLoaded(true);
+  const refreshVersion=useRef(0)
+  const refreshWorkspace=useCallback(async()=>{
+    const version=++refreshVersion.current
+    try {
+      const [items,projects,custom]=await Promise.all([getHistoryMetadataLocal(),getProjectsLocal(),getCustomVoicesLocal()])
+      if(refreshVersion.current!==version)return
+      setHistoryItems(items)
+      setStarredTakeIds(items.filter(i=>i.isStarred).map(i=>i.id))
+      setBestTakes(Object.fromEntries(items.filter(i=>i.isBestTake&&i.groupId).map(i=>[i.groupId!,i.id])))
+      setProjects(projects)
+      setActiveProjectId(prev=>projects.some(x=>x.id===prev)?prev:null)
+      setVoices(prev=>{
+        const next=prev.filter(v=>!v.isCustom)
+        return [...next,...custom.filter(v=>!next.some(x=>x.voiceId===v.voiceId)).map(v=>({...v,isCustom:true}))]
+      })
+    } catch {toast.error('Local history unavailable. Check your browser storage permissions.')}
+  },[])
+  useEffect(()=>{
+    const pref=(name:string)=>read('tts-workbench-'+name)
+    const legacy=pref('selected-voice-id')||''
+    setGlobalVolume(validFraction(read('elevenlabs-global-volume'),1))
+    setFavoriteVoices(listOf<string>('favorites',v=>typeof v==='string'))
+    setSnippets(listOf<{id:string;title:string;text:string}>('snippets',v=>typeof v.title==='string'&&typeof v.text==='string'&&typeof v.id==='string'))
+    setCustomTags(listOf<{tag:string;label:string}>('custom-tags',v=>typeof v.label==='string'&&typeof v.tag==='string'))
+    setZenMode(pref('zen-mode')==='true')
+    const zoom=Math.max(70,Math.min(150, Number(pref('zoom-level'))||100))
+    setZoomLevel(zoom)
+    document.documentElement.style.fontSize=zoom/100*16+'px'
+    const color=pref('theme-color')
+    if(color==='purple'||color==='green'||color==='blue'||color==='amber'){
+      setThemeColor(color)
+      document.documentElement.classList.add('theme-'+color)
     }
-
-    loadData();
-  }, [apiKey]);
+    const light=pref('theme-mode')==='light'
+    setThemeMode(light?'light':'dark')
+    document.documentElement.classList.toggle('dark',!light)
+    setZeroRetention(pref('zero-retention')==='true')
+    setText(pref('text') || '')
+    setChunkText(pref('chunk-text')||'')
+    setExpressiveVoiceId(pref('voice-expressive')||legacy)
+    setChunkingVoiceId(pref('voice-chunking')||legacy)
+    setDialogueVoiceId(pref('voice-dialogue')||legacy)
+    setV2vVoiceId(pref('voice-v2v')||legacy)
+    setTtsModelId(pref("tts-model-id")||"eleven_v4")
+    setV2vModelId(pref('v2v-model-id')||'eleven_multilingual_sts_v2')
+    setDialogueModelId(pref('dialogue-model-id')||'eleven_v3')
+    setStability(validFraction(pref('stability'),.55))
+    setSimilarityBoost(validFraction(pref('similarity'),.8))
+    try {
+      const options=JSON.parse(pref('preferences')||'{}')
+      if(typeof options.style==='number')setStyle(Math.min(1, Math.max(0,options.style)))
+      if(typeof options.speed==='number')setSpeed(Math.min(1.2,Math.max(.7,options.speed)))
+      if(typeof options.boost==='boolean')setUseSpeakerBoost(options.boost)
+      if(typeof options.format==='string')setOutputFormat(options.format)
+      if(['on','off','auto'].includes(options.normalization))setApplyTextNormalization(options.normalization)
+      if(typeof options.timings==='boolean')setWithTimestamps(options.timings)
+      if(typeof options.language==='string')setLanguage(options.language)
+      if(typeof options.clone==='string')setClone(options.clone)
+      if(typeof options.dictionary==='string')setDictionary(options.dictionary)
+      if(typeof options.version==='string')setDictionaryVersion(options.version)
+    } catch {toast.warning('Using defaults for unreadable voice preferences.')}
+    setSeed(pref('seed')||'')
+    setIsSeedLocked(pref('seed-locked')==='true')
+    setTakesCount(Math.max(1,Math.min(10,parseInt(pref('takes-count')||'',10)||1)))
+    setActiveTab(ids.find(id=>id===pref('active-tab'))||'expressive')
+    setActiveProjectId(pref('active-project-id')==='all'?null:pref('active-project-id'))
+    const lines=listOf<DialogueLineInput>('dialogue-lines',l=>typeof l.text==='string'&&typeof l.voiceId==='string')
+    if(lines.length)setDialogueLines(lines.map(l=>({...l,id:nanoid()})))
+    setIsLoaded(true)
+    void refreshWorkspace()
+  },[refreshWorkspace])
+  useEffect(()=>{
+    let cancelled=false
+    async function catalog(){
+      setModelsLoading(!!apiKey)
+      setVoicesLoading(!!apiKey)
+      setSubInfo(null)
+      setModels(DEFAULT_MODELS)
+      let list:CustomVoice[]=DEFAULT_STATIC_VOICES
+      if(apiKey) {
+        const [v,m,sub]=await Promise.all([getVoices().catch(()=>null),getModels().catch(()=>null),getSubscriptionInfo().catch(()=>null)])
+        if(cancelled)return
+        if(v?.ok&&v.value.voices?.length)list=v.value.voices.map(voice=>({...voice,name:voice.name||voice.voiceId,voiceId:voice.voiceId})) as CustomVoice[]
+        else toast.warning('Voice catalog unavailable. Showing local choices.')
+        if(m?.ok&&m.value.length) setModels(m.value)
+        else toast.warning('Model list unavailable. Check access before generating.')
+        if(sub?.ok)setSubInfo(sub.value)
+        if(v?.ok&&'partial' in v.value && v.value.partial)toast.warning('Partial voice catalog. Add a missing voice by ID.')
+      }
+      if(cancelled)return
+      setVoices(prev=>[...list,...prev.filter(v=>v.isCustom&&!list.some(x=>x.voiceId===v.voiceId))])
+      for(const set of [setExpressiveVoiceId,setDialogueVoiceId,setChunkingVoiceId,setV2vVoiceId]) set(prev=>prev||list[0]?.voiceId||'')
+      setModelsLoading(false)
+      setVoicesLoading(false)
+    }
+    void catalog()
+    return ()=>{cancelled=true}
+  },[apiKey])
 
   // Global Keyboard Hotkeys Listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ctrl + Enter -> Trigger generation
-      if (e.ctrlKey && e.key === 'Enter') {
-        e.preventDefault();
-        if (activeTab === 'expressive') {
-          if (!isGenerating && text.trim() && selectedVoiceId) {
-            handleGenerate();
-          }
-        } else if (activeTab === 'chunking') {
-          if (!isGeneratingChunks && chunkText.trim() && selectedVoiceId) {
-            handleGenerateChunks();
-          }
-        } else if (activeTab === 'dialogue') {
-          const runDialogueBtn = document.getElementById('dialogue-generate-btn') as HTMLButtonElement | null;
-          runDialogueBtn?.click();
-        } else if (activeTab === 'voice2voice') {
-          if (!isConvertingSTS && stsSourceAudioBase64 && selectedVoiceId) {
-            handleGenerateSTS();
-          }
-        }
+      if(e.defaultPrevented||e.repeat||e.isComposing||document.querySelector('[role=dialog]')||showAuthModal||isCreateProjOpen)return
+      if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){
+        e.preventDefault()
+        document.getElementById(activeTab==='chunking'?'longform-generate':activeTab+'-generate-btn')?.click()
+        return
       }
 
       // Space -> Toggle play/pause of the active preview audio
       if (e.key === ' ' || e.code === 'Space') {
         const target = e.target as HTMLElement;
-        const isInput = target.tagName === 'INPUT' || 
-                        target.tagName === 'TEXTAREA' || 
-                        target.isContentEditable || 
+        const isInput = activeTab==='chunking'||!!target.closest('a,button,summary,audio,[role=slider],[role=button]')||target.tagName === 'INPUT' ||
+                        target.tagName === 'TEXTAREA' ||
+                        target.isContentEditable ||
                         target.tagName === 'SELECT';
         if (!isInput) {
           e.preventDefault();
-          const mainAudio = document.querySelector('audio') as HTMLAudioElement | null;
+          const mainAudio = activeGlobalAudioRef.current || document.querySelector('audio:not([hidden])') as HTMLAudioElement | null;
           if (mainAudio) {
             if (mainAudio.paused) {
               mainAudio.play().catch(() => {});
@@ -1169,61 +732,12 @@ export default function TextToSpeechPage() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, text, chunkText, selectedVoiceId, isGenerating, isGeneratingChunks, isConvertingSTS, stsSourceAudioBase64]);
-
-  // Helper to convert base64 to Blob and local Object URL
-  const base64ToBlob = (base64: string, filename: string): { blob: Blob; url: string } => {
-    const byteCharacters = atob(base64);
-    const byteNumbers = new Array(byteCharacters.length);
-    for (let i = 0; i < byteCharacters.length; i++) {
-      byteNumbers[i] = byteCharacters.charCodeAt(i);
-    }
-    const byteArray = new Uint8Array(byteNumbers);
-    
-    let contentType = 'audio/mpeg';
-    if (filename.endsWith('.wav')) {
-      contentType = 'audio/wav';
-    } else if (filename.endsWith('.pcm')) {
-      contentType = 'audio/pcm';
-    } else if (filename.endsWith('.opus')) {
-      contentType = 'audio/opus';
-    }
-    
-    const blob = new Blob([byteArray], { type: contentType });
-    const url = URL.createObjectURL(blob);
-    return { blob, url };
-  };
-
-  // Save history helper
-  const saveToHistory = async (
-    item: Omit<HistoryItem, 'createdAt' | 'existsOnServer' | 'audioUrl' | 'projectId'>,
-    audioBase64: string
-  ) => {
-    try {
-      const { blob, url } = base64ToBlob(audioBase64, item.filename);
-      await saveGenerationLocal({ ...item, projectId: activeProjectId }, blob);
-      
-      const newItem: HistoryItem = {
-        ...item,
-        projectId: activeProjectId,
-        audioUrl: url,
-        createdAt: new Date().toISOString(),
-        existsOnServer: true
-      };
-      
-      const updated = [newItem, ...historyItems].slice(0, 300);
-      setHistoryItems(updated);
-    } catch (e) {
-      console.error('Failed to save to IndexedDB:', e);
-      toast.error('Failed to save audio to browser database');
-    }
-  };
+  }, [activeTab,showAuthModal,isCreateProjOpen]);
 
   // Preset loading helpers
   const applyPreset = (presetName: 'creative' | 'balanced' | 'robust') => {
     if (presetName === 'creative') {
-      setStability(0.35);
+      setStability(cap.stabilityStep===.5?0:0.35);
       setSimilarityBoost(0.75);
       setStyle(0.35);
       setUseSpeakerBoost(true);
@@ -1248,12 +762,20 @@ export default function TextToSpeechPage() {
     if (item.type === 'sts' || item.type === 'sts-batch') {
       setV2vModelId(item.modelId);
       safeSetLocalStorage('tts-workbench-v2v-model-id', item.modelId);
+    } else if (item.type==='dialogue') {
+      setDialogueModelId(item.modelId)
+      safeSetLocalStorage('tts-workbench-dialogue-model-id',item.modelId)
     } else {
       setTtsModelId(item.modelId);
       safeSetLocalStorage('tts-workbench-tts-model-id', item.modelId);
     }
-    setStability(item.stability);
-    setSimilarityBoost(item.similarityBoost);
+    setSimilarityBoost(item.similarityBoost)
+    setClone(item.cloneStrength===undefined?'':String(item.cloneStrength))
+    setLanguage(item.languageCode||'')
+    setDictionary(item.pronunciationDictionaryLocators?.[0]?.pronunciationDictionaryId||'')
+    setDictionaryVersion(item.pronunciationDictionaryLocators?.[0]?.versionId||'')
+    setWithTimestamps(!!item.alignment||!!item.hasAlignment)
+    setStability(item.stability)
     setStyle(item.style);
     setSpeed(item.speed);
     setUseSpeakerBoost(item.useSpeakerBoost);
@@ -1278,16 +800,14 @@ export default function TextToSpeechPage() {
     } else if (item.type === 'chunked') {
       setChunkingVoiceId(item.voiceId);
       safeSetLocalStorage('tts-workbench-voice-chunking', item.voiceId);
-      const cleanText = item.text.replace(/^\[Chunk \d+\/\d+\] /, '');
-      setText(cleanText);
-      if (item.chunkText) {
-        setChunkText(item.chunkText);
-      }
-      if (item.chunks) {
-        setChunks(item.chunks);
-      }
-      setActiveTab('chunking');
-      toast.success('Chunk Narration settings and script replicated from history!');
+
+
+      setChunkText(item.chunkText||item.chunks?.join('\n')||item.text)
+      setInitialJobId(item.groupId||null)
+      setTransferId(v=>v+1)
+      setActiveTab('chunking')
+      toast.info('Opening long form…')
+
     } else if (item.type === 'sts') {
       setV2vVoiceId(item.voiceId);
       safeSetLocalStorage('tts-workbench-voice-v2v', item.voiceId);
@@ -1306,14 +826,14 @@ export default function TextToSpeechPage() {
   const insertTag = (tag: string) => {
     const textarea = textareaRef.current;
     if (!textarea) return;
-    
+
     const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
+
     const currentText = text;
-    const newText = currentText.substring(0, start) + ' ' + tag + ' ' + currentText.substring(end);
-    
+    const newText = currentText.substring(0, start) + ' ' + tag + ' ' + currentText.substring(start);
+
     setText(newText);
-    
+
     // Reset cursor position
     setTimeout(() => {
       textarea.focus();
@@ -1330,7 +850,7 @@ export default function TextToSpeechPage() {
       nextFavs.push(id);
     }
     setFavoriteVoices(nextFavs);
-    localStorage.setItem('tts-workbench-favorites', JSON.stringify(nextFavs));
+    safeSetLocalStorage('tts-workbench-favorites', JSON.stringify(nextFavs));
   };
 
   // Preview Voice Sample
@@ -1364,150 +884,111 @@ export default function TextToSpeechPage() {
   };
 
   // Generate main TTS
-  const handleGenerate = async () => {
-    if (!text.trim()) {
-      toast.error('Please enter some text');
-      return;
+
+  const revision=useRef(apiKey)
+  useEffect(()=>{revision.current=apiKey},[apiKey])
+  const script=isDialogue ? dialogueLines.map(l=>l.text).join('') : text
+  const charCount=Array.from(script).length
+  const limit=isDialogue?cap.maxDialogueCharacters:cap.maxCharacters
+  const count=isSeedLocked||isDialogue?1:takesCount
+  const estimate=estimateCredits(script,selectedModelId,model)
+  const total=estimate===null?null:estimate*count
+  const isSts=activeTab==='voice2voice'
+  const voice=voices.find(v=>v.voiceId===selectedVoiceId)
+  const unsupportedFormat=!cap.outputFormats.includes(outputFormat)
+  const configIssue=missingModel?'Choose a model available for this mode.':
+    unsupportedFormat?'Choose a compatible output format.':
+    !isDialogue&&!voice?'Choose a voice available in this account.':
+    isSts?'':
+    seed!==''&&(!/^\d+$/.test(seed)||Number(seed)>4294967295)?'Seed must be an integer from 0 to 4294967295.':
+    cap.languageCode && language && !/^[a-z]{2,3}$/.test(language)?'Enter a two- or three-letter language code.':
+    cap.cloneStrength && clone!=='' && !(+clone>=0&&+clone<=1)?'Clone strength must be from 0 to 1.':
+    cap.dictionaries && !!dictionary.trim()!==!!dictionaryVersion.trim()?'Both dictionary and version IDs are required.':''
+  const blocked=configIssue || (limit && charCount>limit?'Script exceeds this request limit. Split it before generating.':
+    isDialogue && new Set(dialogueLines.map(l=>l.voiceId)).size>10 ? 'Use at most 10 voices.':
+    creditCap!==''&&(total===null||!(+creditCap>0)||total>+creditCap)?'Estimated total exceeds your limit or price is unknown.':'')
+  const unavailable=busy||isApiKeyMissing||rateLimitSeconds>0||modelsLoading||voicesLoading
+  const effectiveStability=cap.stabilityStep===.5?Math.round(stability*2)/2:stability
+  const settings:Omit<TtsWorkbenchRequest,'text'>={
+    expectedRevision:apiKey||undefined,enableLogging:zeroRetention&&!isSts?false:undefined,modelId:selectedModelId,model,voiceId:selectedVoiceId,stability:effectiveStability,similarityBoost,style,speed,
+    useSpeakerBoost,outputFormat,applyTextNormalization,seed:seed===''?null:Number(seed),
+    withTimestamps:cap.alignment&&withTimestamps,
+    languageCode:cap.languageCode&&language?language:undefined,
+    cloneStrength:cap.cloneStrength&&clone!==''?Number(clone):undefined,
+    pronunciationDictionaryLocators:cap.dictionaries&&dictionary.trim()?
+      [{pronunciationDictionaryId:dictionary.trim(),versionId:dictionaryVersion.trim()}]:undefined
+  }
+  const inputFor=(type:RenderInput['type'], text:string, voiceId:string):RenderInput=>({
+    type,text,voiceId,zeroRetention:!isSts&&zeroRetention,voiceName:voices.find(v=>v.voiceId===voiceId)?.name||voiceId,modelId:selectedModelId,seed:null,
+    stability:effectiveStability,similarityBoost,style,speed,useSpeakerBoost,outputFormat,applyTextNormalization,
+    projectId:activeProjectId,languageCode:settings.languageCode,cloneStrength:settings.cloneStrength,
+    pronunciationDictionaryLocators:settings.pronunciationDictionaryLocators
+  })
+  const render=async(input: RenderInput, submit: Parameters<typeof submitRender>[1]):Promise<Rendered>=>{
+    if(!apiKey||revision.current!==apiKey)throw Error('API session changed. Check your key before continuing.')
+    if(Number(read('workbench:cooldown'))>Date.now())throw Error('Rate limited. Please wait.')
+    const {item,blob,saved}=await submitRender(input,submit,handleApiError)
+    if(saved) {
+      item.hasAlignment=!!(item.alignment||item.normalizedAlignment)
+      delete item.alignment
+      delete item.normalizedAlignment
+      setHistoryItems(prev=>[item,...prev.filter(i=>i.id!==item.id)])
     }
-    if (!selectedVoiceId) {
-      toast.error('Please select a voice');
-      return;
+    else {
+      downloadBlob(blob,item.filename)
+      toast.error('Storage full or unavailable. Check your download before leaving. Queue stopped.',{duration:Infinity})
     }
-
-    setIsGenerating(true);
-    setCurrentResult(null);
-
-    const isMultiple = takesCount > 1;
-    const groupId = isMultiple ? 'group_' + Math.random().toString(36).substring(2, 11) : null;
-    const vName = voices.find(v => v.voiceId === selectedVoiceId)?.name || 'Unknown';
-
-    // Prepare requests array
-    const requests = [];
-    const seedNum = seed.trim() !== '' ? Number(seed) : null;
-
-    for (let t = 0; t < takesCount; t++) {
-      const takeSeed = (seedNum !== null)
-        ? (isMultiple && !isSeedLocked ? Math.floor(Math.random() * 4294967295) : seedNum)
-        : Math.floor(Math.random() * 4294967295);
-
-      const reqPayload: TtsWorkbenchRequest = {
-        text,
-        voiceId: selectedVoiceId,
-        modelId: selectedModelId,
-        stability,
-        similarityBoost,
-        style,
-        speed,
-        useSpeakerBoost,
-        seed: takeSeed,
-        outputFormat,
-        applyTextNormalization,
-        withTimestamps
-      };
-      
-      requests.push({ payload: reqPayload, seed: takeSeed });
-    }
-
+    setSessionStats(prev=>({charactersUsed:prev.charactersUsed+input.text.length,generationsCount:prev.generationsCount+1}))
+    if(!mounted.current)throw Error('Editor closed.')
+    const audioUrl=URL.createObjectURL(blob)
+    retained.current.add(audioUrl)
+    return {...item,saved,audioUrl}
+  }
+  const handleGenerate=async()=>{
+    if(busyRef.current||unavailable||blocked||!script.trim())return
+    if(isDialogue&&dialogueLines.some(l=>!l.voiceId||!l.text.trim()))return toast.error('Each line needs a voice and text.')
+    if((count>1||total===null||charCount>5000)&&!confirm('Send '+count+' request(s) to ElevenLabs? '+(total===null?'Cost unknown.':'Estimated '+total+' credits. Actual charges may vary.')))return
+    busyRef.current=true
+    setIsGenerating(true)
+    setCurrentTakesResults([])
+    setCurrentResult(null)
+    const groupId=count>1?nanoid():null
+    let spent=0
+    isSkippingItemRef.current=false
     try {
-      const results = await Promise.all(
-        requests.map(async (req, idx) => {
-          try {
-            const res = await generateSpeechWorkbench(req.payload);
-            return { ok: true as const, value: res, seed: req.seed, idx };
-          } catch (err) {
-            return { ok: false as const, error: err, idx, value: undefined, seed: undefined };
-          }
-        })
-      );
-
-      let successCount = 0;
-      let lastSuccessResult = null;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const allSuccessfulTakes: any[] = [];
-
-      for (const r of results) {
-        if (r.ok && r.value && r.value.ok) {
-          const data = r.value.value;
-          const { url } = base64ToBlob(data.audioBase64, data.filename);
-
-          const takeObj = {
-            ...data,
-            seed: r.seed,
-            voiceName: vName,
-            text,
-            audioUrl: url,
-            takeNumber: isMultiple ? r.idx + 1 : 1
-          };
-
-          lastSuccessResult = takeObj;
-          allSuccessfulTakes.push(takeObj);
-
-          await saveToHistory({
-            id: data.id,
-            type: 'tts',
-            text,
-            voiceId: selectedVoiceId,
-            voiceName: vName,
-            modelId: selectedModelId,
-            seed: r.seed,
-            stability,
-            similarityBoost,
-            style,
-            speed,
-            useSpeakerBoost,
-            outputFormat,
-            applyTextNormalization,
-            requestId: data.requestId,
-            characterCost: data.characterCost,
-            filename: data.filename,
-            alignmentFilename: data.alignmentFilename,
-            processingTimeMs: data.processingTimeMs,
-            sizeBytes: data.sizeBytes,
-            groupId,
-            takeNumber: isMultiple ? r.idx + 1 : undefined
-          }, data.audioBase64);
-
-          // Update local session stats and subscription info locally
-          setSessionStats(prev => ({
-            charactersUsed: prev.charactersUsed + (data.characterCost || 0),
-            generationsCount: prev.generationsCount + 1
-          }));
-          setSubInfo(prev => prev ? {
-            ...prev,
-            characterCount: Math.min(prev.characterLimit, prev.characterCount + (data.characterCost || 0))
-          } : null);
-
-          successCount++;
-        } else {
-          let errStr = 'API Error';
-          if (!r.ok) {
-            errStr = String(r.error);
-          } else if (r.value && !r.value.ok) {
-            errStr = r.value.error;
-          }
-          console.error(`Failed to generate take ${r.idx + 1}:`, errStr);
-          handleApiError(errStr);
-        }
+      for(let i=0;i<count;i++){
+        if(isSkippingItemRef.current)break
+        if(creditCap && (estimate===null||spent+estimate>+creditCap))throw Error('Stopped at your estimated credit limit.')
+        const nextSeed=i===0&&seed!==''?Number(seed):randomSeed()
+        if(isSeedLocked&&!seed)setSeed(String(nextSeed))
+        const lines=dialogueLines.map(({text,voiceId})=>({text,voiceId}))
+        const input=inputFor(isDialogue?'dialogue':'tts',isDialogue?lines.map(l=>l.text).join('\n'):text,isDialogue?lines[0].voiceId:selectedVoiceId)
+        if(isDialogue){input.dialogueLines=lines;input.voiceName=Array.from(new Set(lines.map(l=>voices.find(v=>v.voiceId===l.voiceId)?.name||l.voiceId))).join(', ')}
+        const result=await render({...input,groupId,takeNumber:i+1,seed:nextSeed},()=>isDialogue?
+          createDialogueWorkbench({...settings,inputs:lines,seed:nextSeed}):
+          generateSpeechWorkbench({...settings,text,seed:nextSeed}))
+        spent+=result.characterCost??estimate??0
+        setCurrentResult(result)
+        if(groupId)setCurrentTakesResults(prev=>[...prev,result])
+        if(!result.saved)break
       }
+    } catch(e){toast.error(errorMessage(e),{duration:10000})}
+    finally{busyRef.current=false;setIsGenerating(false)}
+  }
+  const preflight=<div className="space-y-2 text-xs text-zinc-400">
+    <div className="flex items-center flex-wrap gap-2">
+      <span>{charCount.toLocaleString()} characters × {count} · {total===null?'Price unknown':'≈ '+total.toLocaleString()+' credits'}</span>
+      <Input aria-label="Estimated credit limit" type="number" min="1" placeholder="Credit limit" value={creditCap} className="w-32 h-8 text-xs" onChange={e=>setCreditCap(e.target.value)}/>
+      {!isDialogue && !!text && <Button variant="link" size="sm" onClick={()=>{
+        setChunkText(text);setInitialJobId(null);setTransferId(i=>i+1);setChunkingVoiceId(selectedVoiceId);setActiveTab('chunking')
+      }}>Send to Long form</Button>}
+    </div>
+    <p>Limit checks the estimate per run. Voice and plan charges can vary.</p>
+    {charCount>1500&&<p className="text-amber-400">For longer recordings, use Long form. A single large response may exceed your host’s limits after billing.</p>}
+    {blocked&&<p role="alert" className="text-amber-400">{blocked}</p>}
+    {isGenerating&&count>1&&<Button size="sm" variant="outline" onClick={()=>{isSkippingItemRef.current=true}}>Stop after current take</Button>}
+  </div>
 
-      if (successCount === 0) {
-        toast.error('Failed to generate speech. Please check API Key or parameters.');
-      } else {
-        toast.success(`Successfully generated ${successCount} take(s)!`);
-        setCurrentTakesResults(allSuccessfulTakes);
-        if (lastSuccessResult) {
-          setCurrentResult(lastSuccessResult);
-        }
-      }
-    } catch (e) {
-      console.error('Parallel generations failed:', e);
-      toast.error('Failed to execute batch generation');
-    } finally {
-      setIsGenerating(false);
-    }
-  };
-
-  // Dialogue Line management
   const addDialogueLine = () => {
     setDialogueLines([...dialogueLines, { id: generateId(), text: '', voiceId: selectedVoiceId }]);
   };
@@ -1532,115 +1013,67 @@ export default function TextToSpeechPage() {
     setDialogueLines(lines);
   };
 
-  // Generate Dialogue
-  const handleGenerateDialogue = async () => {
-    const invalid = dialogueLines.some(l => !l.text.trim() || !l.voiceId);
-    if (invalid) {
-      toast.error('Please complete all dialogue rows (voice selection and text)');
-      return;
-    }
-
-    setIsGenerating(true);
-    setCurrentResult(null);
-
-    const generatedSeed = seed.trim() !== '' ? Number(seed) : Math.floor(Math.random() * 4294967295);
-
-    const res = await createDialogueWorkbench({
-      inputs: dialogueLines,
-      modelId: selectedModelId,
-      seed: generatedSeed
-    });
-
-    setIsGenerating(false);
-
-    if (res.ok) {
-      const data = res.value;
-      const combinedText = dialogueLines.map(l => {
-        const vName = voices.find(v => v.voiceId === l.voiceId)?.name || 'Voice';
-        return `[${vName}]: ${l.text}`;
-      }).join('\n');
-
-      const { url } = base64ToBlob(data.audioBase64, data.filename);
-      
-      setCurrentResult({
-        ...data,
-        seed: generatedSeed,
-        voiceName: 'Dialogue Session',
-        text: combinedText,
-        audioUrl: url
-      });
-
-      saveToHistory({
-        id: data.id,
-        type: 'dialogue',
-        text: combinedText,
-        voiceId: 'dialogue',
-        voiceName: 'Dialogue (Multi-voice)',
-        modelId: selectedModelId,
-        seed: generatedSeed,
-        stability: 0,
-        similarityBoost: 0,
-        style: 0,
-        speed: 1,
-        useSpeakerBoost: true,
-        outputFormat: 'mp3_44100_128',
-        applyTextNormalization: 'auto',
-        requestId: data.requestId,
-        characterCost: data.characterCost,
-        filename: data.filename,
-        processingTimeMs: data.processingTimeMs,
-        sizeBytes: data.sizeBytes,
-        dialogueLines: [...dialogueLines]
-      }, data.audioBase64);
-
-      toast.success('Dialogue session mixed successfully!');
-    } else {
-      if (!handleApiError(res.error)) {
-        toast.error(res.error);
-      }
-    }
-  };
-
   // Voice-to-Voice (Speech-to-Speech) Audio Recording & Processing
   const startRecording = async () => {
+    if(mediaRecorderRef.current || recordingRequested.current)return
+    recordingRequested.current=true
+    const token=++sourceVersion.current
+    let mic:MediaStream|undefined
     audioChunksRef.current = [];
     setRecordingTime(0);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mic=stream
+      if(token!==sourceVersion.current || !mounted.current){stream.getTracks().forEach(t=>t.stop());return}
       const mediaRecorder = new MediaRecorder(stream);
+      const began=Date.now()
+      let bytes=0
       mediaRecorderRef.current = mediaRecorder;
 
       mediaRecorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
+          bytes+=event.data.size
           audioChunksRef.current.push(event.data);
+          if(mediaRecorder.state==='recording' && (bytes>=9*1024*1024||Date.now()-began>=300000)){
+            mediaRecorder.stop()
+            toast.info('Recording stopped at the size or five-minute limit.')
+          }
         }
       };
 
       mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/wav' });
-        
+        if(recordingTimerRef.current)clearInterval(recordingTimerRef.current)
+        mediaRecorderRef.current=null
+        setIsRecording(false)
+        const audioBlob=new Blob(audioChunksRef.current,{type:mediaRecorder.mimeType||'audio/webm'})
+        audioChunksRef.current=[]
+        stream.getTracks().forEach(track=>track.stop())
+        if(token!==sourceVersion.current || !mounted.current)return
+        if(!audioBlob.size){toast.error('Recording was empty.');return}
+        if(audioBlob.size>10*1024*1024){toast.error('Recording exceeds 10 MB. Record a shorter clip.');return}
+        sourceMime.current=audioBlob.type
+        setStsSourceAudioBase64(null)
+
         if (stsSourceAudioUrl && stsSourceAudioUrl.startsWith('blob:')) {
           URL.revokeObjectURL(stsSourceAudioUrl);
         }
-        
+
         const url = URL.createObjectURL(audioBlob);
         setStsSourceAudioUrl(url);
         setStsFileName('Microphone Recording');
         setStsFileType('MIC');
         setStsFileSizeFormatted(formatBytes(audioBlob.size));
 
-        const reader = new FileReader();
-        reader.readAsDataURL(audioBlob);
-        reader.onloadend = () => {
-          const base64data = reader.result as string;
-          const base64Raw = base64data.split(',')[1];
-          setStsSourceAudioBase64(base64Raw);
-        };
-        
-        stream.getTracks().forEach(track => track.stop());
+        try{
+          const data=await blobString(audioBlob)
+          if(mounted.current&&token===sourceVersion.current)setStsSourceAudioBase64(data)
+        }catch{toast.error('Unable to read recording.')}
       };
-
-      mediaRecorder.start();
+      mediaRecorder.onerror=()=>{
+        mic?.getTracks().forEach(t=>t.stop())
+        toast.error('Recording interrupted. Check the clip before sending.')
+      }
+      mediaRecorder.start(1000);
       setIsRecording(true);
 
       recordingTimerRef.current = setInterval(() => {
@@ -1648,14 +1081,15 @@ export default function TextToSpeechPage() {
       }, 1000);
 
       toast.info('Recording started...');
-    } catch (err) {
-      console.error('Microphone access failed:', err);
+    } catch {
+      mic?.getTracks().forEach(t=>t.stop())
+      mediaRecorderRef.current=null
       toast.error('Failed to access microphone. Please check browser permissions.');
-    }
+    }finally{recordingRequested.current=false}
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
+    if (mediaRecorderRef.current?.state==='recording' && isRecording) {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
       if (recordingTimerRef.current) {
@@ -1668,7 +1102,7 @@ export default function TextToSpeechPage() {
   const processStsAudioFile = (file: File) => {
     if (!file) return;
 
-    const isAudioType = file.type.startsWith('audio/') || 
+    const isAudioType = file.type.startsWith('audio/') ||
       /\.(mp3|wav|m4a|aac|ogg|flac|webm|opus)$/i.test(file.name);
 
     if (!isAudioType) {
@@ -1693,14 +1127,11 @@ export default function TextToSpeechPage() {
     const extMatch = file.name.match(/\.([0-9a-z]+)$/i);
     setStsFileType(extMatch ? extMatch[1].toUpperCase() : 'AUDIO');
 
-    const reader = new FileReader();
-    reader.readAsDataURL(file);
-    reader.onloadend = () => {
-      const base64data = reader.result as string;
-      const base64Raw = base64data.split(',')[1];
-      setStsSourceAudioBase64(base64Raw);
-      toast.success(`Audio file "${file.name}" loaded successfully.`);
-    };
+    sourceMime.current=file.type
+    setStsSourceAudioBase64(null)
+    const token=++sourceVersion.current
+    void blobString(file).then(data=>{if(mounted.current&&token===sourceVersion.current)setStsSourceAudioBase64(data)}).catch(()=>toast.error('Unable to read audio.'))
+
   };
 
   const handleStsFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1743,7 +1174,9 @@ export default function TextToSpeechPage() {
     }
   };
 
+  const sourceVersion=useRef(0)
   const handleClearStsSource = () => {
+    sourceVersion.current++
     if (stsSourceAudioUrl && stsSourceAudioUrl.startsWith('blob:')) {
       URL.revokeObjectURL(stsSourceAudioUrl);
     }
@@ -1775,35 +1208,11 @@ export default function TextToSpeechPage() {
 
     const filesToProcess = validFiles.slice(0, 30 - stsBatchItems.length);
 
-    filesToProcess.forEach(file => {
-      const id = nanoid(8);
-      const url = URL.createObjectURL(file);
-      const extMatch = file.name.match(/\.([0-9a-z]+)$/i);
-      const ext = extMatch ? extMatch[1].toUpperCase() : 'AUDIO';
-
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onloadend = () => {
-        const base64data = reader.result as string;
-        const base64Raw = base64data.split(',')[1];
-
-        setStsBatchItems(prev => [
-          ...prev,
-          {
-            id,
-            file,
-            sourceUrl: url,
-            sourceBase64: base64Raw,
-            fileName: file.name,
-            fileSizeFormatted: formatBytes(file.size),
-            fileType: ext,
-            status: 'pending',
-            selectedForZip: true
-          }
-        ]);
-      };
-    });
-    toast.success(`Added ${filesToProcess.length} file(s) to batch queue.`);
+    const additions:StsBatchItem[]=filesToProcess.map(file=>({
+      id:nanoid(),file,sourceUrl:URL.createObjectURL(file),fileName:file.name,fileSizeFormatted:formatBytes(file.size),
+      fileType:file.name.split('.').pop()?.toUpperCase()||'Audio',status:'pending',selectedForZip:true,
+    }))
+    setStsBatchItems(prev=>[...prev,...additions])
   };
 
   const handleStsBatchFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1843,178 +1252,48 @@ export default function TextToSpeechPage() {
     setStsBatchItems(prev => prev.map(it => (it.id === id ? { ...it, approved: !it.approved } : it)));
   };
 
-  const getV2vDownloadName = (originalFileName: string) => {
-    const lastDot = originalFileName.lastIndexOf('.');
-    if (lastDot === -1) return `${originalFileName}_v2v`;
-    return `${originalFileName.substring(0, lastDot)}_v2v${originalFileName.substring(lastDot)}`;
-  };
 
-  const handleSkipCurrentBatchItem = () => {
-    isSkippingItemRef.current = true;
-    toast.info('Skipping current file...');
-  };
-
-  const handleProcessBatch = async () => {
-    if (stsBatchItems.length === 0) {
-      toast.error('Batch queue is empty. Upload audio files first.');
-      return;
-    }
-    if (!selectedVoiceId) {
-      toast.error('Please select a target voice.');
-      return;
-    }
-
-    setIsProcessingBatch(true);
-    const startMs = Date.now();
-
-    for (let i = 0; i < stsBatchItems.length; i++) {
-      const item = stsBatchItems[i];
-      if (item.status === 'success') continue;
-
-      setCurrentBatchIndex(i);
-      isSkippingItemRef.current = false;
-
-      setStsBatchItems(prev =>
-        prev.map((it, idx) => (idx === i ? { ...it, status: 'processing', errorMsg: undefined } : it))
-      );
-
-      if (isSkippingItemRef.current) {
-        setStsBatchItems(prev =>
-          prev.map((it, idx) => (idx === i ? { ...it, status: 'skipped' } : it))
-        );
-        continue;
-      }
-
-      const targetVoice = item.overrideVoiceId || selectedVoiceId;
-      const vName = voices.find(v => v.voiceId === targetVoice)?.name || 'Unknown';
-
-      const res = await generateSpeechToSpeech({
-        audioBase64: item.sourceBase64,
-        voiceId: targetVoice,
-        modelId: selectedModelId || 'eleven_multilingual_sts_v2',
-        stability,
-        similarityBoost,
-        style,
-        useSpeakerBoost,
-        outputFormat,
-        removeBackgroundNoise
-      });
-
-      if (isSkippingItemRef.current) {
-        setStsBatchItems(prev =>
-          prev.map((it, idx) => (idx === i ? { ...it, status: 'skipped' } : it))
-        );
-        continue;
-      }
-
-      if (res.ok) {
-        const data = res.value;
-        const { url } = base64ToBlob(data.audioBase64, data.filename);
-        const resultWithVoice = {
-          ...data,
-          voiceName: vName,
-          audioUrl: url
-        };
-
-        setStsBatchItems(prev =>
-          prev.map((it, idx) => (idx === i ? { ...it, status: 'success', result: resultWithVoice } : it))
-        );
-      } else {
-        const errText = res.error;
-        setStsBatchItems(prev =>
-          prev.map((it, idx) => (idx === i ? { ...it, status: 'error', errorMsg: errText } : it))
-        );
-
-        if (/quota|insufficient|credit|payment|balance/i.test(errText)) {
-          toast.error('Batch stopped: Insufficient API quota/credits.');
-          break;
+  const handleSkipCurrentBatchItem=()=>{ isSkippingItemRef.current=true; toast.info('Stopping after the current file.') }
+  const convert=async(name:string,voiceId:string,base64:string,mime:string)=>{
+    const input=inputFor('sts','Voice change · '+name,voiceId)
+    const result=await render(input,async()=>{
+      const res=await generateSpeechToSpeech({model,expectedRevision:apiKey||undefined,audioBase64:base64,inputMimeType:mime||undefined,voiceId,
+        modelId:selectedModelId,stability,similarityBoost,style,useSpeakerBoost,outputFormat,removeBackgroundNoise})
+      if(!res.ok)return res
+      const stem=name.replace(/\.[^.]+$/,'').replace(/[^a-z0-9_ -]/gi,'_').slice(0,100)||'voice'
+      return {...res,value:{...res.value,filename:stem+'_v2v.'+res.value.filename.split('.').pop()}}
+    })
+    return result
+  }
+  const runBatch=async(only?:string)=>{
+    if(unavailable||busyRef.current||configIssue)return
+    const queue=stsBatchItems.filter(t=>only?t.id===only:t.status!=='success')
+    if(!queue.length)return
+    if(!confirm('Convert '+queue.length+' file(s)? ElevenLabs charges by audio duration. Exact credits unknown.'))return
+    busyRef.current=true
+    isSkippingItemRef.current=false
+    if(only)setRegeneratingItemId(only)
+    else setIsProcessingBatch(true)
+    try{
+      for(const item of queue){
+        if(isSkippingItemRef.current)break
+        setCurrentBatchIndex(stsBatchItems.indexOf(item))
+        const patch=(changes:Partial<StsBatchItem>)=>setStsBatchItems(prev=>prev.map(t=>t.id===item.id?{...t,...changes}:t))
+        patch({status:'processing',errorMsg:undefined})
+        try{
+          const result=await convert(item.fileName,item.overrideVoiceId||selectedVoiceId,await blobString(item.file),item.file.type)
+          patch({status:'success',result,approved:false})
+          if(!result.saved)break
+        } catch(e){
+          patch({status:item.result?'success':'error',errorMsg:errorMessage(e)})
+          throw e
         }
       }
-    }
-
-    setIsProcessingBatch(false);
-    setCurrentBatchIndex(-1);
-
-    setStsBatchItems(currentItems => {
-      const successes = currentItems.filter(it => it.status === 'success' && it.result);
-      if (successes.length > 0) {
-        const mainVoiceName = voices.find(v => v.voiceId === selectedVoiceId)?.name || 'Batch';
-        saveToHistory({
-          id: nanoid(10),
-          type: 'sts-batch',
-          text: `[Voice-to-Voice Batch: ${successes.length} files]`,
-          voiceId: selectedVoiceId,
-          voiceName: mainVoiceName,
-          modelId: selectedModelId || 'eleven_multilingual_sts_v2',
-          seed: null,
-          stability,
-          similarityBoost,
-          style,
-          speed: 1,
-          useSpeakerBoost,
-          outputFormat,
-          applyTextNormalization: 'auto',
-          requestId: null,
-          characterCost: null,
-          filename: `batch_${nanoid(6)}.zip`,
-          processingTimeMs: Date.now() - startMs,
-          sizeBytes: successes.reduce((acc, it) => acc + (it.result?.sizeBytes || 0), 0),
-          batchItems: successes.map(it => ({
-            id: it.id,
-            originalName: it.fileName,
-            filename: it.result!.filename,
-            audioUrl: it.result!.audioUrl,
-            voiceId: it.overrideVoiceId || selectedVoiceId,
-            voiceName: it.result!.voiceName,
-            processingTimeMs: it.result!.processingTimeMs,
-            sizeBytes: it.result!.sizeBytes
-          }))
-        }, '');
-        toast.success(`Batch completed! ${successes.length} file(s) converted.`);
-      }
-      return currentItems;
-    });
-  };
-
-  const handleRegenerateBatchItem = async (itemId: string) => {
-    const item = stsBatchItems.find(it => it.id === itemId);
-    if (!item) return;
-
-    setRegeneratingItemId(itemId);
-    const targetVoice = item.overrideVoiceId || selectedVoiceId;
-    const vName = voices.find(v => v.voiceId === targetVoice)?.name || 'Unknown';
-
-    const res = await generateSpeechToSpeech({
-      audioBase64: item.sourceBase64,
-      voiceId: targetVoice,
-      modelId: selectedModelId || 'eleven_multilingual_sts_v2',
-      stability,
-      similarityBoost,
-      style,
-      useSpeakerBoost,
-      outputFormat,
-      removeBackgroundNoise
-    });
-
-    setRegeneratingItemId(null);
-
-    if (res.ok) {
-      const data = res.value;
-      const { url } = base64ToBlob(data.audioBase64, data.filename);
-      const resultWithVoice = {
-        ...data,
-        voiceName: vName,
-        audioUrl: url
-      };
-
-      setStsBatchItems(prev =>
-        prev.map(it => (it.id === itemId ? { ...it, status: 'success', result: resultWithVoice, errorMsg: undefined } : it))
-      );
-      toast.success(`File "${item.fileName}" regenerated.`);
-    } else {
-      toast.error(`Regeneration failed: ${res.error}`);
-    }
-  };
+    }catch(e){toast.error(errorMessage(e))}
+    finally{setIsProcessingBatch(false);setRegeneratingItemId(null);setCurrentBatchIndex(-1);busyRef.current=false}
+  }
+  const handleProcessBatch=()=>runBatch()
+  const handleRegenerateBatchItem=(id:string)=>runBatch(id)
 
   const handleDownloadBatchZip = async () => {
     const targets = stsBatchItems.filter(it => it.selectedForZip && it.status === 'success' && it.result);
@@ -2026,286 +1305,28 @@ export default function TextToSpeechPage() {
     const zip = new JSZip();
     const folder = zip.folder('v2v_converted_audio');
 
-    for (const item of targets) {
-      const zipFileName = getV2vDownloadName(item.fileName);
-      if (item.result?.audioBase64) {
-        folder?.file(zipFileName, item.result.audioBase64, { base64: true });
-      } else if (item.result?.audioUrl) {
-        try {
-          const resp = await fetch(item.result.audioUrl);
-          const blob = await resp.blob();
-          folder?.file(zipFileName, blob);
-        } catch (e) {
-          console.error('Failed to fetch file for ZIP:', e);
-        }
+    if(targets.reduce((sum,t)=>sum+(t.result?.sizeBytes||0),0)>128*1024*1024)return toast.warning('Select a smaller set for ZIP (128 MB per archive).')
+    try{
+      for(const [index,item] of targets.entries()){
+        const result=item.result!
+        const response=await fetch(result.audioUrl)
+        if(!response.ok)throw Error('Missing audio')
+        folder?.file((index+1)+'-'+result.filename,await response.blob())
       }
-    }
+      downloadBlob(await zip.generateAsync({type:'blob'}),'voice-changer.zip')
+    }catch{toast.error('Could not package every selected file. Download individually.')}
+  }
 
-    const mainVoice = voices.find(v => v.voiceId === selectedVoiceId)?.name || 'sts';
-    const zipName = `v2v_batch_${mainVoice.replace(/\s+/g, '_')}_${targets.length}_files.zip`;
-
-    const content = await zip.generateAsync({ type: 'blob' });
-    const blobUrl = URL.createObjectURL(content);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = zipName;
-    a.click();
-    URL.revokeObjectURL(blobUrl);
-    toast.success(`Downloaded ${zipName}`);
-  };
-
-  const handleDownloadHistoryBatchZip = async (historyItem: HistoryItem) => {
-    if (!historyItem.batchItems || historyItem.batchItems.length === 0) return;
-    toast.info('Preparing ZIP archive from history...');
-    const zip = new JSZip();
-    const folder = zip.folder('v2v_converted_audio');
-
-    for (const item of historyItem.batchItems) {
-      try {
-        const resp = await fetch(item.audioUrl);
-        const blob = await resp.blob();
-        folder?.file(item.filename || item.originalName, blob);
-      } catch (e) {
-        console.error('Failed to fetch history file for ZIP:', e);
-      }
-    }
-
-    const zipName = `v2v_history_batch_${historyItem.voiceName.replace(/\s+/g, '_')}.zip`;
-    const content = await zip.generateAsync({ type: 'blob' });
-    const blobUrl = URL.createObjectURL(content);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = zipName;
-    a.click();
-    URL.revokeObjectURL(blobUrl);
-    toast.success(`Downloaded ${zipName}`);
-  };
-
-  const handleGenerateSTS = async () => {
-    if (!stsSourceAudioBase64) {
-      toast.error('Please record audio or upload an audio file first.');
-      return;
-    }
-    if (!selectedVoiceId) {
-      toast.error('Please select a target voice.');
-      return;
-    }
-
-    setIsConvertingSTS(true);
-    setCurrentResult(null);
-    setCurrentTakesResults([]);
-
-    const res = await generateSpeechToSpeech({
-      audioBase64: stsSourceAudioBase64,
-      voiceId: selectedVoiceId,
-      modelId: selectedModelId || 'eleven_multilingual_sts_v2',
-      stability,
-      similarityBoost,
-      style,
-      useSpeakerBoost,
-      outputFormat,
-      removeBackgroundNoise
-    });
-
-    setIsConvertingSTS(false);
-
-    if (res.ok) {
-      const data = res.value;
-      const vName = voices.find(v => v.voiceId === selectedVoiceId)?.name || 'Unknown';
-      const finalFilename = stsFileName ? getV2vDownloadName(stsFileName) : data.filename;
-      const { url } = base64ToBlob(data.audioBase64, finalFilename);
-
-      const combinedText = `[Voice-to-Voice conversion: ${stsFileName || 'audio'} to ${vName}]`;
-
-      setCurrentResult({
-        ...data,
-        filename: finalFilename,
-        seed: null,
-        voiceName: vName,
-        text: combinedText,
-        audioUrl: url
-      });
-
-      saveToHistory({
-        id: data.id,
-        type: 'sts',
-        text: combinedText,
-        voiceId: selectedVoiceId,
-        voiceName: vName,
-        modelId: selectedModelId || 'eleven_multilingual_sts_v2',
-        seed: null,
-        stability,
-        similarityBoost,
-        style,
-        speed: 1.0,
-        useSpeakerBoost,
-        outputFormat,
-        applyTextNormalization: 'auto',
-        requestId: data.requestId,
-        characterCost: data.characterCost,
-        filename: finalFilename,
-        processingTimeMs: data.processingTimeMs,
-        sizeBytes: data.sizeBytes
-      }, data.audioBase64);
-
-      toast.success('Speech-to-Speech converted successfully!');
-    } else {
-      if (!handleApiError(res.error)) {
-        toast.error(res.error);
-      }
-    }
-  };
-
-  // Chunking splits helper
-  const handleSplitChunks = () => {
-    if (!chunkText.trim()) return;
-    
-    let result: string[] = [];
-    
-    if (splitMethod === 'paragraphs') {
-      result = chunkText.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
-    } else if (splitMethod === 'lines') {
-      result = chunkText.split(/\n/).map(p => p.trim()).filter(Boolean);
-    } else if (splitMethod === 'sentences') {
-      const sentences = chunkText.match(/[^.!?]+[.!?]+(\s|$)/g) || [chunkText];
-      result = sentences.map(s => s.trim()).filter(Boolean);
-    } else if (splitMethod === 'smart') {
-      // Group sentences to match ~1000 characters limit for smooth narration
-      const maxLen = 1000;
-      const sentences = chunkText.match(/[^.!?]+[.!?]+(\s|$)/g) || [chunkText];
-      let currentChunk = '';
-      
-      for (const sentence of sentences) {
-        const trimmed = sentence.trim();
-        if (!trimmed) continue;
-        
-        if ((currentChunk + ' ' + trimmed).length > maxLen) {
-          if (currentChunk) {
-            result.push(currentChunk.trim());
-            currentChunk = trimmed;
-          } else {
-            const words = trimmed.split(/\s+/);
-            let wordChunk = '';
-            for (const word of words) {
-              if ((wordChunk + ' ' + word).length > maxLen) {
-                result.push(wordChunk.trim());
-                wordChunk = word;
-              } else {
-                wordChunk = wordChunk ? wordChunk + ' ' + word : word;
-              }
-            }
-            if (wordChunk) {
-              currentChunk = wordChunk;
-            }
-          }
-        } else {
-          currentChunk = currentChunk ? currentChunk + ' ' + trimmed : trimmed;
-        }
-      }
-      if (currentChunk) {
-        result.push(currentChunk.trim());
-      }
-    }
-    
-    setChunks(result);
-    toast.success(`Text split into ${result.length} chunks using '${splitMethod}' method.`);
-  };
-
-  // Sequential chunk generate (with stitching for v2, context for v3)
-  const handleGenerateChunks = async () => {
-    if (chunks.length === 0) return;
-    setIsGeneratingChunks(true);
-    const reqIds: string[] = [];
-    
-    const isV3 = selectedModelId === 'eleven_v3';
-
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i];
-      const previousStitchIds = isV3 ? [] : reqIds.slice(-3); // max 3 previous
-      const currentSeed = seed.trim() !== '' ? Number(seed) : Math.floor(Math.random() * 4294967295);
-
-      toast.info(`Generating chunk ${i + 1}/${chunks.length}...`);
-
-      const reqPayload: TtsWorkbenchRequest = {
-        text: chunk,
-        voiceId: selectedVoiceId,
-        modelId: selectedModelId,
-        stability,
-        similarityBoost,
-        style,
-        speed,
-        useSpeakerBoost,
-        seed: currentSeed,
-        outputFormat,
-        applyTextNormalization,
-        previousText: i > 0 ? chunks[i - 1] : undefined,
-        nextText: i < chunks.length - 1 ? chunks[i + 1] : undefined,
-        previousRequestIds: previousStitchIds.length > 0 ? previousStitchIds : undefined
-      };
-
-      const res = await generateSpeechWorkbench(reqPayload);
-      if (res.ok) {
-        const data = res.value;
-        if (data.requestId) {
-          reqIds.push(data.requestId);
-        }
-        
-        const vName = voices.find(v => v.voiceId === selectedVoiceId)?.name || 'Unknown';
-        
-        saveToHistory({
-          id: data.id,
-          type: 'chunked',
-          text: `[Chunk ${i+1}/${chunks.length}] ${chunk}`,
-          voiceId: selectedVoiceId,
-          voiceName: vName,
-          modelId: selectedModelId,
-          seed: currentSeed,
-          stability,
-          similarityBoost,
-          style,
-          speed,
-          useSpeakerBoost,
-          outputFormat,
-          applyTextNormalization,
-          requestId: data.requestId,
-          characterCost: data.characterCost,
-          filename: data.filename,
-          processingTimeMs: data.processingTimeMs,
-          sizeBytes: data.sizeBytes,
-          chunkText: chunkText,
-          chunks: chunks
-        }, data.audioBase64);
-      } else {
-        if (handleApiError(res.error)) {
-          break;
-        }
-        toast.error(`Failed on chunk ${i + 1}: ${res.error}`);
-        break;
-      }
-    }
-    
-    setIsGeneratingChunks(false);
-    toast.success('Chunk generation sequence completed!');
-  };
-
-  // Clear Server Files & Local history
-  const handleClearServerCache = async () => {
-    if (confirm('Are you sure you want to clear all audio files on disk and browser history?')) {
-      try {
-        await clearCache();
-      } catch (e) {
-        console.warn('Failed to clear server filesystem cache:', e);
-      }
-      try {
-        await clearGenerationsLocal();
-        setHistoryItems([]);
-        toast.success('Local browser history and server cache cleared.');
-      } catch (err) {
-        console.error('Failed to clear IndexedDB:', err);
-        toast.error('Failed to clear browser database.');
-      }
-    }
-  };
+  const handleGenerateSTS=async()=>{
+    if(!stsSourceAudioBase64||busyRef.current||unavailable||configIssue)return
+    busyRef.current=true
+    setIsConvertingSTS(true)
+    try{
+      const result=await convert(stsFileName||'recording',selectedVoiceId,stsSourceAudioBase64,sourceMime.current)
+      setCurrentResult(result)
+    }catch(e){toast.error(errorMessage(e))}
+    finally{busyRef.current=false;setIsConvertingSTS(false)}
+  }
 
   // Group history items by session/batch groupId
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -2315,7 +1336,7 @@ export default function TextToSpeechPage() {
     const groupMap = new Map<string, HistoryItem[]>();
 
     for (const item of items) {
-      if (item.groupId) {
+      if (item.groupId && item.type==='tts') {
         if (!groupMap.has(item.groupId)) {
           groupMap.set(item.groupId, []);
         }
@@ -2337,7 +1358,7 @@ export default function TextToSpeechPage() {
     groupMap.forEach((groupItems, gId) => {
       // Sort oldest take first (Take 1, Take 2, etc)
       groupItems.sort((a, b) => (a.takeNumber || 0) - (b.takeNumber || 0));
-      
+
       const newest = [...groupItems].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
 
       grouped.push({
@@ -2357,113 +1378,34 @@ export default function TextToSpeechPage() {
   };
 
   // Select best take in group, saving choice to IndexedDB
-  const handleSelectBestTake = async (groupId: string, takeId: string, groupItems: HistoryItem[]) => {
-    setBestTakes(prev => ({ ...prev, [groupId]: takeId }));
-    setHistoryItems(prev => prev.map(item => {
-      if (item.groupId === groupId) {
-        return { ...item, isBestTake: item.id === takeId };
-      }
-      return item;
-    }));
+
+  const handleSelectBestTake=async(groupId:string,takeId:string)=>{
+    try{await selectBestTakeLocal(groupId,takeId);await refreshWorkspace()}catch(e){toast.error(errorMessage(e))}
+  }
+  const removeTakes=async(items:HistoryItem[])=>{
+    if(!items.length||!confirm('Delete '+items.length+' local recording(s)? This cannot be undone.'))return
     try {
-      for (const item of groupItems) {
-        await updateGenerationLocal(item.id, { isBestTake: item.id === takeId });
-      }
-      toast.success('Favorite take updated in database');
-    } catch (e) {
-      console.error('Failed to save best take selection to DB:', e);
-    }
-  };
+      await deleteGenerationsLocal(items.map(i=>i.id))
+      const gone=(id:string)=>items.some(i=>i.id===id)
+      setAssemblyQueue(old=>old.filter(i=>!gone(i.id)))
+      setCurrentTakesResults(old=>old.filter(i=>!gone(i.id)))
+      setCurrentResult(old=>old&&gone(old.id)?null:old)
+      await refreshWorkspace()
+    } catch(e){toast.error(errorMessage(e))}
+  }
+  const handleDeleteHistoryGroup=(group:{items:HistoryItem[]})=>removeTakes(group.items)
+  const handleClearRejects=(group:{groupId:string;items:HistoryItem[]})=>{
+    const keep=bestTakes[group.groupId]||group.items[0]?.id
+    return removeTakes(group.items.filter(i=>i.id!==keep&&!i.isStarred&&!i.isBestTake))
+  }
+  const handleDeleteHistoryItem=(id:string)=>removeTakes(historyItems.filter(i=>i.id===id))
+  const triggerBrowserDownload=(name:string,url:string)=>{
+    const a=document.createElement('a')
+    a.href=url
+    a.download=name
+    a.click()
+  }
 
-  // Delete all takes in group
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const handleDeleteHistoryGroup = async (group: any) => {
-    if (confirm('Delete all takes in this group from browser storage?')) {
-      try {
-        for (const item of group.items) {
-          await deleteGenerationLocal(item.id);
-        }
-        setHistoryItems(prev => prev.filter(item => item.groupId !== group.groupId));
-        toast.success('Group deleted from storage');
-      } catch (e) {
-        console.error(e);
-        toast.error('Failed to delete group');
-      }
-    }
-  };
-
-  // Clear rejects in take group, keeping only the best/selected take
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const handleClearRejects = async (group: any) => {
-    const keepId = bestTakes[group.groupId || ''] || group.items[0]?.id;
-    if (!keepId) return;
-
-    const matchedItem = group.items.find((i: HistoryItem) => i.id === keepId);
-    const keepName = matchedItem?.takeNumber 
-      ? `Take ${matchedItem.takeNumber}` 
-      : 'selected take';
-
-    if (confirm(`Keep only ${keepName} and delete all other takes in this group?`)) {
-      try {
-        const toDelete = group.items.filter((item: HistoryItem) => item.id !== keepId);
-        for (const item of toDelete) {
-          await deleteGenerationLocal(item.id);
-        }
-        setHistoryItems(prev => prev.filter(item => item.groupId !== group.groupId || item.id === keepId));
-        toast.success(`Cleaned up group! Kept ${keepName}.`);
-      } catch (e) {
-        console.error(e);
-        toast.error('Failed to clean up group');
-      }
-    }
-  };
-
-  // Download logic to force direct download in browser
-  const triggerBrowserDownload = async (filename: string, localBlobUrl?: string) => {
-    try {
-      let downloadUrl = localBlobUrl;
-      if (!downloadUrl) {
-        const res = await fetch(`/api/audio/${filename}`);
-        if (!res.ok) throw new Error('File not available on server anymore');
-        const blob = await res.blob();
-        downloadUrl = window.URL.createObjectURL(blob);
-      }
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } catch {
-      toast.error('File has been pruned from the local folder cache (exceeded 80 files limit).');
-    }
-  };
-
-  // Delete individual history item
-  const handleDeleteHistoryItem = async (id: string) => {
-    try {
-      await deleteGenerationLocal(id);
-      const updated = historyItems.filter(item => item.id !== id);
-      setHistoryItems(updated);
-      
-      // Garbage collection for starred takes
-      setStarredTakeIds(prev => {
-        if (prev.includes(id)) {
-          const next = prev.filter(x => x !== id);
-          localStorage.setItem('tts-workbench-starred-takes', JSON.stringify(next));
-          return next;
-        }
-        return prev;
-      });
-      
-      toast.success('Take deleted from browser storage');
-    } catch (e) {
-      console.error('Failed to delete history item:', e);
-      toast.error('Failed to delete item');
-    }
-  };
-
-  // Create workspace project
   const handleCreateProject = async (name: string, description?: string) => {
     if (!name.trim()) return;
     const newProj: ClientProject = {
@@ -2477,8 +1419,8 @@ export default function TextToSpeechPage() {
       await saveProjectLocal(newProj);
       setProjects(prev => [newProj, ...prev]);
       setActiveProjectId(newProj.id);
-      localStorage.setItem('tts-workbench-active-project-id', newProj.id);
-      toast.success(`Project "${name}" created!`);
+      safeSetLocalStorage('tts-workbench-active-project-id', newProj.id);
+      toast.success(`Project "${name}" saved here. Use Storage & backup → Export project to take it with you.`);
     } catch (e) {
       console.error('Failed to create project:', e);
       toast.error('Failed to create project');
@@ -2486,368 +1428,24 @@ export default function TextToSpeechPage() {
   };
 
   // Delete workspace project
-  const handleDeleteProject = async (projectId: string) => {
-    const projName = projects.find(p => p.id === projectId)?.name || 'Project';
-    if (confirm(`Are you sure you want to delete project "${projName}"? All audio recordings in this project will be deleted from browser storage!`)) {
-      try {
-        const projectItems = historyItems.filter(item => item.projectId === projectId);
-        const projectItemIds = projectItems.map(item => item.id);
-        
-        await deleteProjectLocal(projectId);
-        setProjects(prev => prev.filter(p => p.id !== projectId));
-        setHistoryItems(prev => prev.filter(item => item.projectId !== projectId));
-        
-        // Garbage collection for starred takes belonging to the deleted project
-        setStarredTakeIds(prev => {
-          const next = prev.filter(id => !projectItemIds.includes(id));
-          localStorage.setItem('tts-workbench-starred-takes', JSON.stringify(next));
-          return next;
-        });
-        
-        if (activeProjectId === projectId) {
-          setActiveProjectId(null);
-          localStorage.setItem('tts-workbench-active-project-id', 'all');
-        }
-        toast.success(`Project "${projName}" deleted.`);
-      } catch (e) {
-        console.error('Failed to delete project:', e);
-        toast.error('Failed to delete project');
-      }
-    }
-  };
+  const handleDeleteProject=async(projectId:string)=>{
+    if(!confirm('Remove the project? Recordings will remain in History.'))return
+    try{
+      await deleteProjectLocal(projectId)
+      setActiveProjectId(null)
+      safeSetLocalStorage('tts-workbench-active-project-id','all')
+      await refreshWorkspace()
+    } catch(e){toast.error(errorMessage(e))}
+  }
+  const handleMergeAudio=async()=>{
+    setIsMergingAudio(true)
+    try{
+      const data=await assemble(assemblyQueue,assemblyPauseMs)
+      downloadBlob(data,'assembly.wav')
+    }catch(e){toast.error(errorMessage(e))}
+    finally{setIsMergingAudio(false)}
+  }
 
-
-
-  // Export full Workspace backup (ZIP format - memory safe)
-  const handleExportWorkspace = async () => {
-    setIsExportingWorkspace(true);
-    toast.info('Preparing memory-safe ZIP workspace backup... Please wait.');
-    try {
-      const localProjects = await getProjectsLocal();
-      const localVoices = await getCustomVoicesLocal();
-      const localGens = await getGenerationsLocal();
-
-      const zip = new JSZip();
-
-      const backupMetadata = {
-        version: 2, // ZIP archive format
-        exportedAt: new Date().toISOString(),
-        projects: localProjects,
-        customVoices: localVoices,
-        customTags: customTags,
-        generations: localGens.map(g => ({
-          metadata: g.metadata
-        }))
-      };
-
-      zip.file("workspace-metadata.json", JSON.stringify(backupMetadata, null, 2));
-
-      const audioFolder = zip.folder("audio");
-      if (audioFolder) {
-        for (const item of localGens) {
-          const extension = item.metadata.filename.split('.').pop() || 'wav';
-          audioFolder.file(`${item.metadata.id}.${extension}`, item.audioBlob);
-        }
-      }
-
-      const zipBlob = await zip.generateAsync({ type: 'blob' });
-
-      const url = URL.createObjectURL(zipBlob);
-      const dlAnchorElem = document.createElement('a');
-      dlAnchorElem.setAttribute("href", url);
-      dlAnchorElem.setAttribute("download", `elevenlabs-workbench-backup-${new Date().toISOString().split('T')[0]}.zip`);
-      dlAnchorElem.click();
-      URL.revokeObjectURL(url);
-      
-      toast.success('Workspace ZIP exported successfully!');
-    } catch (e) {
-      console.error('Failed to export workspace:', e);
-      toast.error('Failed to export workspace ZIP');
-    } finally {
-      setIsExportingWorkspace(false);
-    }
-  };
-
-  // Import Workspace backup (Supports new ZIP format and legacy JSON fallback)
-  const handleImportWorkspace = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    toast.info('Reading backup file...');
-
-    if (file.name.endsWith('.json')) {
-      toast.info('Legacy JSON backup detected. Processing fallback import...');
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        try {
-          const json = JSON.parse(event.target?.result as string);
-          if (json.version !== 1 || !json.generations) {
-            toast.error('Invalid backup file version or format');
-            return;
-          }
-
-          if (confirm('Importing this legacy JSON workspace will merge projects, voices, and audio history. Continue?')) {
-            if (json.projects && Array.isArray(json.projects)) {
-              for (const p of json.projects) {
-                await saveProjectLocal(p);
-              }
-            }
-
-            if (json.customVoices && Array.isArray(json.customVoices)) {
-              await saveCustomVoicesBulkLocal(json.customVoices);
-            }
-
-            if (json.customTags && Array.isArray(json.customTags)) {
-              const currentSaved = localStorage.getItem('tts-workbench-custom-tags');
-              let existingList = [];
-              if (currentSaved) {
-                try { existingList = JSON.parse(currentSaved); } catch (e) { console.warn(e); }
-              }
-              const mergedTags = [...existingList];
-              for (const tag of json.customTags) {
-                if (tag && tag.tag && !mergedTags.some(t => t.tag.toLowerCase() === tag.tag.toLowerCase())) {
-                  mergedTags.push(tag);
-                }
-              }
-              localStorage.setItem('tts-workbench-custom-tags', JSON.stringify(mergedTags));
-            }
-
-            toast.info(`Importing ${json.generations.length} speech recordings...`);
-            for (const gen of json.generations) {
-              const byteCharacters = atob(gen.audioBase64);
-              const byteNumbers = new Array(byteCharacters.length);
-              for (let i = 0; i < byteCharacters.length; i++) {
-                byteNumbers[i] = byteCharacters.charCodeAt(i);
-              }
-              const byteArray = new Uint8Array(byteNumbers);
-              
-              let contentType = 'audio/mpeg';
-              if (gen.metadata.filename.endsWith('.wav')) contentType = 'audio/wav';
-              else if (gen.metadata.filename.endsWith('.pcm')) contentType = 'audio/pcm';
-              else if (gen.metadata.filename.endsWith('.opus')) contentType = 'audio/opus';
-
-              const audioBlob = new Blob([byteArray], { type: contentType });
-              await saveGenerationLocal(gen.metadata, audioBlob);
-            }
-
-            toast.success('Workspace imported successfully! Reloading...');
-            setTimeout(() => {
-              window.location.reload();
-            }, 1500);
-          }
-        } catch (err) {
-          console.error(err);
-          toast.error('Failed to parse legacy JSON backup file.');
-        }
-      };
-      reader.readAsText(file);
-      return;
-    }
-
-    if (!file.name.endsWith('.zip')) {
-      toast.error('Unsupported file format. Please upload a .zip or legacy .json backup.');
-      return;
-    }
-
-    try {
-      const zip = await JSZip.loadAsync(file);
-      const metadataFile = zip.file("workspace-metadata.json");
-      if (!metadataFile) {
-        toast.error('Invalid workspace archive: workspace-metadata.json missing');
-        return;
-      }
-
-      const metadataText = await metadataFile.async("text");
-      const json = JSON.parse(metadataText);
-
-      if (json.version !== 2 || !json.generations) {
-        toast.error('Invalid workspace backup version or format');
-        return;
-      }
-
-      if (confirm(`Importing this workspace will merge ${json.projects?.length || 0} projects, ${json.customVoices?.length || 0} voices, and ${json.generations?.length || 0} audio clips. Continue?`)) {
-        if (json.projects && Array.isArray(json.projects)) {
-          for (const p of json.projects) {
-            await saveProjectLocal(p);
-          }
-        }
-
-        if (json.customVoices && Array.isArray(json.customVoices)) {
-          await saveCustomVoicesBulkLocal(json.customVoices);
-        }
-
-        if (json.customTags && Array.isArray(json.customTags)) {
-          const currentSaved = localStorage.getItem('tts-workbench-custom-tags');
-          let existingList = [];
-          if (currentSaved) {
-            try { existingList = JSON.parse(currentSaved); } catch (e) { console.warn(e); }
-          }
-          const mergedTags = [...existingList];
-          for (const tag of json.customTags) {
-            if (tag && tag.tag && !mergedTags.some(t => t.tag.toLowerCase() === tag.tag.toLowerCase())) {
-              mergedTags.push(tag);
-            }
-          }
-          localStorage.setItem('tts-workbench-custom-tags', JSON.stringify(mergedTags));
-        }
-
-        toast.info(`Importing ${json.generations.length} speech recordings from archive...`);
-        for (const gen of json.generations) {
-          const extension = gen.metadata.filename.split('.').pop() || 'wav';
-          const zipAudioFile = zip.file(`audio/${gen.metadata.id}.${extension}`);
-          if (!zipAudioFile) {
-            console.warn(`Audio file missing in ZIP for generation ${gen.metadata.id}`);
-            continue;
-          }
-
-          const audioBlob = await zipAudioFile.async("blob");
-          await saveGenerationLocal(gen.metadata, audioBlob);
-        }
-
-        toast.success('Workspace imported successfully! Reloading...');
-        setTimeout(() => {
-          window.location.reload();
-        }, 1500);
-      }
-    } catch (err) {
-      console.error('Failed to parse ZIP workspace backup:', err);
-      toast.error('Failed to parse ZIP workspace backup file.');
-    }
-  };
-
-  // Convert AudioBuffer to WAV Blob helper
-  const bufferToWav = (buffer: AudioBuffer): Blob => {
-    const numOfChan = buffer.numberOfChannels;
-    const length = buffer.length * 2 * numOfChan + 44;
-    const bufferData = new ArrayBuffer(length);
-    const view = new DataView(bufferData);
-    const channels = [];
-    let i;
-    let sample;
-    let offset = 0;
-    let pos = 0;
-
-    // write WAV header
-    const setUint16 = (data: number) => {
-      view.setUint16(pos, data, true);
-      pos += 2;
-    };
-
-    const setUint32 = (data: number) => {
-      view.setUint32(pos, data, true);
-      pos += 4;
-    };
-
-    setUint32(0x46464952); // "RIFF"
-    setUint32(length - 8); // file length - 8
-    setUint32(0x45564157); // "WAVE"
-    setUint32(0x20746d66); // "fmt " chunk
-    setUint32(16); // chunk length
-    setUint16(1); // sample format (raw PCM)
-    setUint16(numOfChan); // channel count
-    setUint32(buffer.sampleRate); // sample rate
-    setUint32(buffer.sampleRate * 2 * numOfChan); // byte rate (sample rate * block align)
-    setUint16(numOfChan * 2); // block align
-    setUint16(16); // bits per sample
-    setUint32(0x61746164); // "data" chunk header
-    setUint32(length - pos - 4); // chunk length
-
-    for (i = 0; i < buffer.numberOfChannels; i++) {
-      channels.push(buffer.getChannelData(i));
-    }
-
-    while (pos < length) {
-      for (i = 0; i < numOfChan; i++) {
-        sample = Math.max(-1, Math.min(1, channels[i][offset]));
-        sample = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-        view.setInt16(pos, sample, true);
-        pos += 2;
-      }
-      offset++;
-    }
-
-    return new Blob([bufferData], { type: 'audio/wav' });
-  };
-
-  // Stitch audio elements together locally using Web Audio API
-  const handleMergeAudio = async () => {
-    if (assemblyQueue.length === 0) {
-      toast.error('Assembly queue is empty');
-      return;
-    }
-
-    setIsMergingAudio(true);
-    toast.info('Starting client-side audio stitching...');
-    try {
-      const audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
-      
-      const decodedBuffers: AudioBuffer[] = [];
-      for (const item of assemblyQueue) {
-        const matched = historyItems.find(h => h.id === item.id);
-        if (!matched) continue;
-        
-        const response = await fetch(matched.audioUrl);
-        const arrayBuffer = await response.arrayBuffer();
-        const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-        decodedBuffers.push(audioBuffer);
-      }
-
-      if (decodedBuffers.length === 0) {
-        throw new Error('No audio buffers decoded');
-      }
-
-      const sampleRate = decodedBuffers[0].sampleRate;
-      const numOfChannels = Math.max(...decodedBuffers.map(b => b.numberOfChannels));
-      const pauseSamples = Math.floor((assemblyPauseMs / 1000) * sampleRate);
-      
-      let totalSamples = 0;
-      for (let i = 0; i < decodedBuffers.length; i++) {
-        totalSamples += decodedBuffers[i].length;
-        if (i < decodedBuffers.length - 1) {
-          totalSamples += pauseSamples;
-        }
-      }
-
-      const mergedBuffer = audioCtx.createBuffer(numOfChannels, totalSamples, sampleRate);
-
-      for (let channel = 0; channel < numOfChannels; channel++) {
-        const channelData = mergedBuffer.getChannelData(channel);
-        let currentOffset = 0;
-
-        for (let i = 0; i < decodedBuffers.length; i++) {
-          const b = decodedBuffers[i];
-          if (channel < b.numberOfChannels) {
-            const sourceData = b.getChannelData(channel);
-            channelData.set(sourceData, currentOffset);
-          }
-          currentOffset += b.length;
-          if (i < decodedBuffers.length - 1) {
-            currentOffset += pauseSamples;
-          }
-        }
-      }
-
-      const wavBlob = bufferToWav(mergedBuffer);
-      const downloadUrl = URL.createObjectURL(wavBlob);
-      
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      a.download = `stitched-audio-${new Date().toISOString().split('T')[0]}.wav`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(downloadUrl);
-
-      toast.success('Audio stitched and downloaded successfully!');
-    } catch (err) {
-      console.error('Audio merging failed:', err);
-      toast.error('Stitching failed. Make sure your browser supports Web Audio decoding.');
-    } finally {
-      setIsMergingAudio(false);
-    }
-  };
-
-  // Delete saved custom voice from memory
   const deleteCustomVoice = async (voiceIdToDelete: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (confirm('Remove this custom voice from your saved list?')) {
@@ -2963,7 +1561,7 @@ export default function TextToSpeechPage() {
     };
     const updated = [...snippets, newSnippet];
     setSnippets(updated);
-    localStorage.setItem('tts-workbench-snippets', JSON.stringify(updated));
+    safeSetLocalStorage('tts-workbench-snippets', JSON.stringify(updated));
     toast.success(`Snippet "${title}" saved!`);
   };
 
@@ -2972,7 +1570,7 @@ export default function TextToSpeechPage() {
     e.stopPropagation();
     const updated = snippets.filter(s => s.id !== id);
     setSnippets(updated);
-    localStorage.setItem('tts-workbench-snippets', JSON.stringify(updated));
+    safeSetLocalStorage('tts-workbench-snippets', JSON.stringify(updated));
     toast.success('Snippet deleted');
   };
 
@@ -2982,12 +1580,12 @@ export default function TextToSpeechPage() {
       toast.error('Please enter both a label and a prompt.');
       return;
     }
-    
+
     // Ensure tag is wrapped in brackets
     let tag = newTagPrompt.trim();
     if (!tag.startsWith('[')) tag = '[' + tag;
     if (!tag.endsWith(']')) tag = tag + ']';
-    
+
     // Check if tag already exists in custom tags
     if (customTags.some(t => t.tag.toLowerCase() === tag.toLowerCase())) {
       toast.error('A custom tag with this steering prompt already exists.');
@@ -2999,15 +1597,15 @@ export default function TextToSpeechPage() {
       toast.error('A standard tag with this steering prompt already exists.');
       return;
     }
-    
+
     const newTag = {
       label: newTagLabel.trim(),
       tag
     };
-    
+
     const updated = [...customTags, newTag];
     setCustomTags(updated);
-    localStorage.setItem('tts-workbench-custom-tags', JSON.stringify(updated));
+    safeSetLocalStorage('tts-workbench-custom-tags', JSON.stringify(updated));
     setNewTagLabel('');
     setNewTagPrompt('');
     setIsAddingTag(false);
@@ -3019,27 +1617,27 @@ export default function TextToSpeechPage() {
     e.stopPropagation();
     const updated = customTags.filter(t => t.tag !== tag);
     setCustomTags(updated);
-    localStorage.setItem('tts-workbench-custom-tags', JSON.stringify(updated));
+    safeSetLocalStorage('tts-workbench-custom-tags', JSON.stringify(updated));
     toast.info('Custom steering tag deleted.');
   };
 
   // Toggle Zen Mode to hide descriptions
   const toggleZenMode = (checked: boolean) => {
     setZenMode(checked);
-    localStorage.setItem('tts-workbench-zen-mode', JSON.stringify(checked));
+    safeSetLocalStorage('tts-workbench-zen-mode', JSON.stringify(checked));
     toast.info(checked ? 'Zen Mode activated' : 'Zen Mode deactivated');
   };
 
   const handleZoomChange = (level: number) => {
     const clamped = Math.max(80, Math.min(130, level));
     setZoomLevel(clamped);
-    localStorage.setItem('tts-workbench-zoom-level', clamped.toString());
+    safeSetLocalStorage('tts-workbench-zoom-level', clamped.toString());
     document.documentElement.style.fontSize = `${(clamped / 100) * 16}px`;
   };
 
   const applyThemeColor = (color: 'zinc' | 'purple' | 'green' | 'blue' | 'amber') => {
     setThemeColor(color);
-    localStorage.setItem('tts-workbench-theme-color', color);
+    safeSetLocalStorage('tts-workbench-theme-color', color);
     const html = document.documentElement;
     html.classList.remove('theme-purple', 'theme-green', 'theme-blue', 'theme-amber');
     if (color !== 'zinc') {
@@ -3051,7 +1649,8 @@ export default function TextToSpeechPage() {
   const toggleThemeMode = () => {
     const nextMode = themeMode === 'dark' ? 'light' : 'dark';
     setThemeMode(nextMode);
-    localStorage.setItem('tts-workbench-theme-mode', nextMode);
+    setTheme(nextMode)
+    safeSetLocalStorage('tts-workbench-theme-mode', nextMode);
     const html = document.documentElement;
     if (nextMode === 'dark') {
       html.classList.add('dark');
@@ -3061,15 +1660,10 @@ export default function TextToSpeechPage() {
     toast.success(`Mode: ${nextMode === 'dark' ? 'Dark' : 'Light'}`);
   };
 
-  const toggleStarredTake = (id: string) => {
-    setStarredTakeIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
-      localStorage.setItem('tts-workbench-starred-takes', JSON.stringify(next));
-      return next;
-    });
-  };
+  const toggleStarredTake=async(id:string)=>{
+    try{setStarredTakeIds(await toggleStarLocal(id));await refreshWorkspace()}catch(e){toast.error(errorMessage(e))}
+  }
 
-  // Filter voices by search and favorites
   const filteredVoices = voices.filter(v => {
     const matchesSearch = v.name?.toLowerCase().includes(voiceSearch.toLowerCase()) ||
       v.voiceId.toLowerCase() === voiceSearch.toLowerCase() ||
@@ -3081,32 +1675,9 @@ export default function TextToSpeechPage() {
 
   const displayedVoices = filteredVoices.slice(0, voiceListLimit);
 
-  const filteredModels = (() => {
-    const list = models.filter(m => {
-      if (activeTab === 'voice2voice') {
-        return (
-          m.can_do_voice_conversion ||
-          (typeof m.model_id === 'string' && (m.model_id.includes('sts') || m.model_id.includes('speech_to_speech'))) ||
-          m.model_id === 'eleven_multilingual_sts_v2' ||
-          m.model_id === 'eleven_english_sts_v2'
-        );
-      }
-      return m.can_do_text_to_speech !== false;
-    });
-
-    if (list.length === 0) {
-      if (activeTab === 'voice2voice') {
-        return DEFAULT_FALLBACK_MODELS.filter(m => m.model_id.includes('sts'));
-      }
-      return DEFAULT_FALLBACK_MODELS.filter(m => m.can_do_text_to_speech);
-    }
-    return list;
-  })();
-
-  // Get a performance-optimized list of voices for a specific dialogue line to prevent dropdown lags
   const getDialogueLineVoices = (currentVoiceId: string) => {
     const list = voices.filter(v => v.isCustom || favoriteVoices.includes(v.voiceId) || v.voiceId === currentVoiceId);
-    
+
     if (list.length < 30) {
       const standardPad = voices.filter(v => !v.isCustom && !favoriteVoices.includes(v.voiceId)).slice(0, 50);
       const merged = [...list];
@@ -3124,298 +1695,76 @@ export default function TextToSpeechPage() {
     ? historyItems.filter(item => item.projectId === activeProjectId)
     : historyItems;
 
-  const availableClips = displayedHistory.filter(h => h.existsOnServer);
-  const filteredAvailableClips = showStarredClipsOnly 
-    ? availableClips.filter(c => starredTakeIds.includes(c.id))
-    : availableClips;
-
-return (
-    <div className="flex flex-col gap-6 p-2 sm:p-4 lg:p-8 max-w-[1920px] mx-auto bg-background text-foreground min-h-[100dvh] @container min-w-0">
-      <style dangerouslySetInnerHTML={{ __html: `
-        @keyframes soundwave {
-          0%, 100% { height: 4px; }
-          50% { height: 14px; }
-        }
-        .animate-soundwave-1 { animation: soundwave 0.6s ease-in-out infinite; }
-        .animate-soundwave-2 { animation: soundwave 0.8s ease-in-out infinite; animation-delay: 0.15s; }
-        .animate-soundwave-3 { animation: soundwave 0.7s ease-in-out infinite; animation-delay: 0.3s; }
-      `}} />
-      
-      {/* Title block */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-zinc-800 pb-4 gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-zinc-100 via-zinc-300 to-zinc-500 bg-clip-text text-transparent flex items-center gap-2">
-            <Sparkles className="h-6 w-6 text-purple-400" />
-            ElevenLabs TTS Workbench
-          </h1>
-          {!zenMode && (
-            <p className="text-sm text-zinc-400 mt-1">
-              Polished workflow editor focusing on v3 models, seed lock, stitching, and 500-file smart local caching.
-            </p>
-          )}
-        </div>
-        {isHosted ? (
-          <div className="flex flex-col items-end text-xs text-zinc-500 bg-zinc-900/60 border border-zinc-800 rounded-lg p-2.5 shrink-0">
-            <div className="flex items-center gap-1.5 font-medium text-purple-400">
-              <Sparkles className="h-3.5 w-3.5 text-purple-400" />
-              Browser Sandbox
-            </div>
-            <span className="text-[10px] text-zinc-400 mt-0.5 hidden sm:inline text-right max-w-[200px] break-words">Files stored locally in browser IndexedDB</span>
-          </div>
-        ) : (
-          <div className="flex flex-col items-end text-xs text-zinc-500 bg-zinc-900/60 border border-zinc-800 rounded-lg p-2.5 shrink-0 min-w-0">
-            <div className="flex items-center gap-1.5 font-medium text-zinc-400">
-              <FolderOpen className="h-3.5 w-3.5 text-zinc-400" />
-              Local Directory:
-            </div>
-            <code className="text-purple-400 mt-0.5 max-w-[160px] xs:max-w-[220px] sm:max-w-[280px] truncate select-all">{storagePath}</code>
-          </div>
-        )}
-      </div>
-
-      {/* Navigation & Volume Row */}
-      <div className="flex flex-col @6xl:flex-row justify-between items-stretch @6xl:items-center gap-4 min-w-0">
-        {/* Tabs */}
-        <div className="flex items-center p-1 bg-zinc-950/80 border border-zinc-850 rounded-lg max-w-3xl w-full @6xl:w-auto overflow-x-auto h-11 scrollbar-thin scrollbar-thumb-zinc-700 hover:scrollbar-thumb-zinc-500 [mask-image:linear-gradient(to_right,white_95%,transparent)] overscroll-contain touch-pan-x">
-          <Button 
-            variant={activeTab === 'expressive' ? 'default' : 'ghost'} 
-            size="sm" 
-            onClick={() => setActiveTab('expressive')}
-            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
-          >
-            <Activity className="h-3.5 w-3.5 mr-1" />
-            Expressive TTS
-          </Button>
-          <Button 
-            variant={activeTab === 'chunking' ? 'default' : 'ghost'} 
-            size="sm" 
-            onClick={() => setActiveTab('chunking')}
-            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
-          >
-            <Layers className="h-3.5 w-3.5 mr-1" />
-            Chunk Narration
-          </Button>
-          <Button 
-            variant={activeTab === 'dialogue' ? 'default' : 'ghost'} 
-            size="sm" 
-            onClick={() => setActiveTab('dialogue')}
-            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
-          >
-            <MessageSquare className="h-3.5 w-3.5 mr-1" />
-            Dialogue
-          </Button>
-          <Button 
-            variant={activeTab === 'voice2voice' ? 'default' : 'ghost'} 
-            size="sm" 
-            onClick={() => setActiveTab('voice2voice')}
-            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
-          >
-            <Mic className="h-3.5 w-3.5 mr-1" />
-            Voice-to-Voice
-          </Button>
-          <Button 
-            variant={activeTab === 'assembly' ? 'default' : 'ghost'} 
-            size="sm" 
-            onClick={() => setActiveTab('assembly')}
-            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
-          >
-            <FileAudio className="h-3.5 w-3.5 mr-1" />
-            Audio Editor
-          </Button>
-          <Button 
-            variant={activeTab === 'history' ? 'default' : 'ghost'} 
-            size="sm" 
-            onClick={() => setActiveTab('history')}
-            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
-          >
-            <History className="h-3.5 w-3.5 mr-1" />
-            History ({displayedHistory.length})
-          </Button>
-        </div>
-
-        {/* Combined Controls Toolbar (Volume, Zoom, Theme) */}
-        <div className="flex flex-wrap sm:flex-row items-center gap-2.5 w-full @6xl:w-auto">
-          {/* Theme Mode & Color Switcher */}
-          <div className="flex items-center gap-3 bg-zinc-950/80 border border-zinc-855 rounded-lg px-3 py-1.5 backdrop-blur-sm h-11 shrink-0 shadow-md">
-            {/* Theme color circles */}
-            <div className="flex items-center gap-1.5">
-              {/* Zinc/Default */}
-              <button 
-                onClick={() => applyThemeColor('zinc')}
-                className={`h-4 w-4 rounded-full bg-zinc-500 border border-zinc-400/30 transition-all ${themeColor === 'zinc' ? 'ring-2 ring-purple-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
-                title="Default Theme"
-              />
-              {/* Midnight Purple */}
-              <button 
-                onClick={() => applyThemeColor('purple')}
-                className={`h-4 w-4 rounded-full bg-purple-600 border border-purple-500/30 transition-all ${themeColor === 'purple' ? 'ring-2 ring-purple-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
-                title="Midnight Purple"
-              />
-              {/* Forest Sage */}
-              <button 
-                onClick={() => applyThemeColor('green')}
-                className={`h-4 w-4 rounded-full bg-emerald-600 border border-emerald-500/30 transition-all ${themeColor === 'green' ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
-                title="Forest Sage"
-              />
-              {/* Nordic Blue */}
-              <button 
-                onClick={() => applyThemeColor('blue')}
-                className={`h-4 w-4 rounded-full bg-cyan-600 border border-cyan-500/30 transition-all ${themeColor === 'blue' ? 'ring-2 ring-cyan-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
-                title="Nordic Blue"
-              />
-              {/* Amber Gold */}
-              <button 
-                onClick={() => applyThemeColor('amber')}
-                className={`h-4 w-4 rounded-full bg-amber-500 border border-amber-400/30 transition-all ${themeColor === 'amber' ? 'ring-2 ring-amber-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
-                title="Amber Gold"
-              />
-            </div>
-            
-            <div className="w-px h-5 bg-zinc-800 shrink-0" />
-            
-            {/* Mode Toggle Button */}
-            <Button 
-              variant="ghost" 
-              size="icon" 
-              onClick={toggleThemeMode}
-              className="h-7 w-7 text-zinc-400 hover:text-white rounded-md p-0 hover:bg-zinc-800/40"
-              title={themeMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            >
-              {themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-purple-400" />}
-            </Button>
-          </div>
-
-          {/* Global Zoom Scaler */}
-          <div className="flex items-center gap-1.5 bg-zinc-950/80 border border-zinc-855 rounded-lg px-3 py-1.5 backdrop-blur-sm text-xs shrink-0 shadow-md h-11 select-none">
-            <Button 
-              variant="ghost" 
-              size="icon" 
-              onClick={() => handleZoomChange(zoomLevel - 10)}
-              className="h-7 w-7 text-zinc-400 hover:text-white shrink-0 p-0 hover:bg-zinc-800/40 rounded-md font-bold text-sm"
-              title="Zoom Out"
-              disabled={zoomLevel <= 80}
-            >
-              -
-            </Button>
-            <span 
-              onClick={() => handleZoomChange(100)}
-              className="text-xs font-semibold text-zinc-300 font-mono w-10 text-center cursor-pointer hover:text-purple-400 transition-colors"
-              title="Reset Zoom to 100%"
-            >
-              {zoomLevel}%
-            </span>
-            <Button 
-              variant="ghost" 
-              size="icon" 
-              onClick={() => handleZoomChange(zoomLevel + 10)}
-              className="h-7 w-7 text-zinc-400 hover:text-white shrink-0 p-0 hover:bg-zinc-800/40 rounded-md font-bold text-sm"
-              title="Zoom In"
-              disabled={zoomLevel >= 130}
-            >
-              +
-            </Button>
-          </div>
-
-          {/* Global Volume Slider */}
-          <div className="flex items-center gap-2.5 bg-zinc-950/80 border border-zinc-855 rounded-lg px-3.5 py-1.5 backdrop-blur-sm text-xs w-full sm:w-60 shrink-0 shadow-md h-11">
-            <Button 
-              variant="ghost" 
-              size="icon" 
-              onClick={() => {
-                if (globalVolume > 0) {
-                  setPreviousVolume(globalVolume);
-                  setGlobalVolume(0);
-                } else {
-                  setGlobalVolume(previousVolume > 0 ? previousVolume : 0.8);
-                }
-              }} 
-              className="h-7 w-7 text-zinc-400 hover:text-white shrink-0 p-0 hover:bg-zinc-800/40 rounded-md"
-              title={globalVolume > 0 ? "Mute All" : "Unmute"}
-            >
-              {globalVolume > 0 ? <Volume2 className="h-4 w-4 text-purple-400" /> : <VolumeX className="h-4 w-4 text-zinc-500" />}
-            </Button>
-            <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider shrink-0">Vol</span>
-            <Slider 
-              value={[globalVolume * 100]} 
-              onValueChange={(val) => setGlobalVolume(val[0] / 100)} 
-              max={100} 
-              min={0} 
-              step={1}
-              className="flex-1 [&>.relative>.bg-primary]:bg-purple-500"
-            />
-            <span className="text-xs font-mono text-zinc-300 w-10 text-right shrink-0">{Math.round(globalVolume * 100)}%</span>
-          </div>
-        </div>
-      </div>
-
-
-<div className="grid grid-cols-1 @4xl:grid-cols-12 gap-6 min-w-0">
-        
-        {/* LEFT COLUMN - Settings controls (Shown for TTS & Chunking & Dialogue) */}
-        {activeTab !== 'history' && activeTab !== 'assembly' && (
-          <div className="@4xl:col-span-4 space-y-3 min-w-0">
-            
-            {/* Privacy Manifesto Banner */}
-            {!zenMode && (
-              <div className="flex flex-col gap-1 bg-purple-950/10 border border-purple-900/30 rounded-lg p-3.5 text-xs">
-                <span className="font-bold text-purple-300 flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5" /> 100% Local & Private Tool
-                </span>
-                <p className="text-xs text-zinc-400 leading-normal">
-                  This site is merely a local workflow tool. We 100% do NOT store, use, or transmit your voice settings, projects, or audio clips to any server. Everything remains strictly on your device.
-                </p>
-              </div>
-            )}
-
-            {/* Sleek inline Project Toolbar */}
-            <div className="flex items-center justify-between gap-2 bg-zinc-950/40 border border-zinc-850 rounded-lg p-2 backdrop-blur-sm text-xs h-11 shrink-0">
+  const availableClips = displayedHistory.filter(h => h.type!=='sts-batch'&&h.sizeBytes>0)
+  const matchedHistory=displayedHistory.filter(i=>[i.text,i.modelId,i.voiceName,i.requestId,i.filename].join(' ').toLowerCase().includes(historySearch.trim().toLowerCase()))
+  const historyGroups=activeTab==='history'?groupHistoryItems(matchedHistory):[]
+  const project=projects.find(p=>p.id===activeProjectId)
+  const saveSequence=async()=>{
+    if(!project)return
+    try{
+      if(project.assembly?.ids.length&&!confirm('Replace the saved sequence? Original recordings will be kept.'))return
+      await updateAssemblyLocal(project.id,{ids:assemblyQueue.map(i=>i.id),pauseMs:assemblyPauseMs},project.assembly)
+      await refreshWorkspace()
+      toast.success('Sequence saved. Project backups include this order and pause.')
+    }catch(e){toast.error(errorMessage(e))}
+  }
+  const openSequence=()=>{
+    if(!project?.assembly)return
+    if(assemblyQueue.length&&!confirm('Replace the current queue with your saved sequence?'))return
+    const index=new Map(displayedHistory.map(i=>[i.id,i]))
+    if(project.assembly.ids.some(id=>!index.has(id)))return toast.error('Missing recordings. Restore a backup before opening.')
+    setAssemblyQueue(project.assembly.ids.map(id=>index.get(id)!))
+    setAssemblyPauseMs(project.assembly.pauseMs)
+  }
+  const projectControl=(
+            <div className="flex items-center justify-between gap-2 border rounded-lg p-1 text-xs min-w-0 max-w-full">
               <div className="flex items-center gap-1.5 font-medium text-zinc-300 pl-1 shrink-0">
                 <FolderOpen className="h-4 w-4 text-purple-400" />
-                <span className="font-semibold text-xs text-zinc-200">Project:</span>
+                <span className="font-semibold text-xs text-zinc-200 hidden sm:inline">Project</span>
               </div>
               <div className="flex items-center gap-1.5 flex-1 min-w-0 justify-end">
-                <Select 
-                  value={activeProjectId || 'all'} 
+                <Select
+                  disabled={busy||longBusy} value={activeProjectId || 'all'}
                   onValueChange={(val) => {
                     const nextVal = val === 'all' ? null : val;
                     setActiveProjectId(nextVal);
-                    localStorage.setItem('tts-workbench-active-project-id', val);
+                    safeSetLocalStorage('tts-workbench-active-project-id', val);
                   }}
                 >
-                  <SelectTrigger className="bg-zinc-900 border-zinc-850 text-xs h-7 px-2 py-0 w-36 max-w-[150px] truncate">
+                  <SelectTrigger aria-label="Active project" className="bg-zinc-900 border-zinc-850 text-xs h-8 px-2 py-0 w-36 max-w-[150px] truncate">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="bg-zinc-900 border-zinc-800 text-zinc-200">
-                    <SelectItem value="all" className="text-xs">📂 All Projects</SelectItem>
+                    <SelectItem value="all" className="text-xs">All Projects</SelectItem>
                     {projects.map(p => (
                       <SelectItem key={p.id} value={p.id} className="text-xs">
-                        📁 {p.name}
+                        {p.name}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
 
-                <Button 
-                  variant="ghost" 
-                  size="icon" 
+                <Button
+                  variant="ghost"
+                  size="icon"
                   onClick={() => {
                     setNewProjName('');
                     setNewProjDesc('');
                     setIsCreateProjOpen(true);
                   }}
                   className="h-7 w-7 text-zinc-400 hover:text-white hover:bg-zinc-800/40 rounded-md shrink-0"
-                  title="Create new project"
+                  disabled={busy||longBusy} title="Create new project"
                 >
                   <Plus className="h-4 w-4" />
                 </Button>
 
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button 
-                      variant="ghost" 
-                      size="icon" 
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       className="h-7 w-7 text-zinc-400 hover:text-white hover:bg-zinc-800/40 rounded-md shrink-0"
-                      title="Workspace & Project Settings"
+                      disabled={busy||longBusy} title="Workspace & Project Settings"
                     >
                       <Settings className="h-4 w-4" />
                     </Button>
@@ -3425,7 +1774,7 @@ return (
                       Project Settings
                     </div>
                     {activeProjectId && (
-                      <DropdownMenuItem 
+                      <DropdownMenuItem
                         onClick={() => handleDeleteProject(activeProjectId)}
                         className="text-red-400 focus:text-red-400 focus:bg-red-950/20 cursor-pointer flex items-center gap-2"
                       >
@@ -3438,218 +1787,236 @@ return (
                         Select a project to delete it
                       </div>
                     )}
-                    <DropdownMenuSeparator className="bg-zinc-800" />
-                    <div className="px-2 py-1.5 text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
-                      Workspace Sync
-                    </div>
-                    <DropdownMenuItem 
-                      onClick={() => workspaceFileInputRef.current?.click()}
-                      className="cursor-pointer flex items-center gap-2"
-                    >
-                      <Download className="h-3.5 w-3.5 rotate-180 text-purple-400" />
-                      Restore Backup
-                    </DropdownMenuItem>
-                    <DropdownMenuItem 
-                      onClick={handleExportWorkspace}
-                      disabled={isExportingWorkspace}
-                      className="cursor-pointer flex items-center gap-2"
-                    >
-                      <Download className="h-3.5 w-3.5 text-purple-400" />
-                      Backup Workspace
-                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
-
-                {/* Hidden file input for import */}
-                <input 
-                  type="file" 
-                  ref={workspaceFileInputRef} 
-                  onChange={handleImportWorkspace} 
-                  accept=".json" 
-                  className="hidden" 
-                />
               </div>
             </div>
+  )
 
-            {/* Voice Settings Sliders */}
-            <Card className="border-zinc-800 bg-zinc-950/40 backdrop-blur-sm">
-              <CardHeader className="p-5 pb-3 flex flex-col space-y-2">
-                <CardTitle className="text-sm font-semibold flex items-center gap-1.5">
-                  <Sliders className="h-4 w-4 text-purple-400" />
-                  Voice Settings
-                </CardTitle>
-                <div className="grid grid-cols-3 gap-1 bg-zinc-900/60 p-1 rounded-md border border-zinc-850 w-full mt-1.5 shrink-0">
-                  <Button 
-                    variant="ghost" 
-                    size="sm" 
-                    onClick={() => applyPreset('creative')} 
-                    className="text-[11px] h-7 bg-transparent hover:bg-zinc-850 text-zinc-300 hover:text-white px-2 py-0"
-                  >
-                    Creative
-                  </Button>
-                  <Button 
-                    variant="ghost" 
-                    size="sm" 
-                    onClick={() => applyPreset('balanced')} 
-                    className="text-[11px] h-7 bg-transparent hover:bg-zinc-850 text-zinc-300 hover:text-white px-2 py-0"
-                  >
-                    Balanced
-                  </Button>
-                  <Button 
-                    variant="ghost" 
-                    size="sm" 
-                    onClick={() => applyPreset('robust')} 
-                    className="text-[11px] h-7 bg-transparent hover:bg-zinc-850 text-zinc-300 hover:text-white px-2 py-0"
-                  >
-                    Robust
-                  </Button>
-                </div>
-              </CardHeader>
-              <CardContent className="px-5 pb-5 pt-0 space-y-4">
-                <TooltipProvider delayDuration={300}>
-                  {/* Stability */}
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-center text-xs">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-zinc-300 font-semibold text-[13px]">Stability</span>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Info className="h-3.5 w-3.5 text-zinc-500 hover:text-zinc-300 cursor-help transition-colors" />
-                          </TooltipTrigger>
-                          <TooltipContent className="bg-zinc-900 border border-zinc-800 text-zinc-300 max-w-[280px] p-3 shadow-xl">
-                            <p className="font-semibold text-zinc-100 mb-1">Stability</p>
-                            <p>Низкая стабильность делает голос более живым и эмоциональным (но иногда с артефактами). Высокая стабильность (свыше 70%) делает речь надежной, но может звучать более монотонно.</p>
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
-                      <span className="font-mono text-xs text-purple-400 bg-purple-950/20 px-1.5 py-0.5 rounded border border-purple-900/30">
-                        {Math.round(stability * 100)}%
-                      </span>
-                    </div>
-                    <Slider 
-                      value={[stability]} 
-                      onValueChange={(val) => setStability(val[0])} 
-                      max={1} 
-                      min={0} 
-                      step={0.01}
-                      className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
-                    />
-                    {!zenMode && (
-                      <div className="flex justify-between text-xs text-zinc-500">
-                        <span>Variable / Expressive</span>
-                        <span>Stable Narration</span>
-                      </div>
-                    )}
-                  </div>
+  const filteredAvailableClips = showStarredClipsOnly
+    ? availableClips.filter(c => starredTakeIds.includes(c.id))
+    : availableClips;
 
-                  {/* Similarity Boost */}
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-center text-xs">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-zinc-300 font-semibold text-[13px]">Clarity / Similarity</span>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Info className="h-3.5 w-3.5 text-zinc-500 hover:text-zinc-300 cursor-help transition-colors" />
-                          </TooltipTrigger>
-                          <TooltipContent className="bg-zinc-900 border border-zinc-800 text-zinc-300 max-w-[280px] p-3 shadow-xl">
-                            <p className="font-semibold text-zinc-100 mb-1">Similarity Boost</p>
-                            <p>Определяет, насколько сильно голос должен быть похож на оригинал при клонировании. Высокие значения требуют идеального качества аудио-исходника без шумов.</p>
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
-                      <span className="font-mono text-xs text-purple-400 bg-purple-950/20 px-1.5 py-0.5 rounded border border-purple-900/30">
-                        {Math.round(similarityBoost * 100)}%
-                      </span>
-                    </div>
-                    <Slider 
-                      value={[similarityBoost]} 
-                      onValueChange={(val) => setSimilarityBoost(val[0])} 
-                      max={1} 
-                      min={0} 
-                      step={0.01}
-                      className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
-                    />
-                    {!zenMode && (
-                      <div className="flex justify-between text-xs text-zinc-500">
-                        <span>Natural Variance</span>
-                        <span>High Similarity</span>
-                      </div>
-                    )}
-                  </div>
+return (
+    <div data-ready={isLoaded} className="flex flex-col gap-3 p-2 sm:p-4 lg:p-5 max-w-[1920px] mx-auto bg-background text-foreground min-h-[100dvh] @container min-w-0">
+      <style dangerouslySetInnerHTML={{ __html: `
+        @keyframes soundwave {
+          0%, 100% { height: 4px; }
+          50% { height: 14px; }
+        }
+        .animate-soundwave-1 { animation: soundwave 0.6s ease-in-out infinite; }
+        .animate-soundwave-2 { animation: soundwave 0.8s ease-in-out infinite; animation-delay: 0.15s; }
+        .animate-soundwave-3 { animation: soundwave 0.7s ease-in-out infinite; animation-delay: 0.3s; }
+      `}} />
 
-                  {/* Style Exaggeration */}
-                  {!isV4Model && selectedModelId !== 'eleven_flash_v2_5' && (
-                    <div className="space-y-2">
-                      <div className="flex justify-between items-center text-xs">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-zinc-300 font-semibold text-[13px]">Style Exaggeration</span>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Info className="h-3.5 w-3.5 text-zinc-500 hover:text-zinc-300 cursor-help transition-colors" />
-                            </TooltipTrigger>
-                            <TooltipContent className="bg-zinc-900 border border-zinc-800 text-zinc-300 max-w-[280px] p-3 shadow-xl">
-                              <p className="font-semibold text-zinc-100 mb-1">Style Exaggeration</p>
-                              <p>Добавляет экспрессии и преувеличивает стиль речи. Если выкрутить слишком сильно, голос может звучать неестественно. Рекомендуется держать на 0%.</p>
-                            </TooltipContent>
-                          </Tooltip>
-                        </div>
-                        <span className="font-mono text-xs text-purple-400 bg-purple-950/20 px-1.5 py-0.5 rounded border border-purple-900/30">
-                          {Math.round(style * 100)}%
-                        </span>
-                      </div>
-                      <Slider 
-                        value={[style]} 
-                        onValueChange={(val) => setStyle(val[0])} 
-                        max={1} 
-                        min={0} 
-                        step={0.01}
-                        className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
-                      />
-                      {!zenMode && (
-                        <div className="flex justify-between text-xs text-zinc-500">
-                          <span>More Neutral</span>
-                          <span>Stronger Accent/Intonation</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </TooltipProvider>
+      {/* Title block */}
+      <div className="flex flex-wrap gap-3 justify-between items-center">
+        <div className="space-y-1">
+          <h1 className="text-xl sm:text-2xl tracking-tight font-semibold">ElevenLabs Workbench</h1>
+          <p className="text-xs text-zinc-400">Local projects · Generation goes through this server to ElevenLabs.</p>
+        </div>
+        <div className="flex flex-wrap gap-2 min-w-0 items-center">
+          {projectControl}
+          <StoragePanel unsavedDraft={longDraft||draft.conflict||draft.unavailable||linesDraft.conflict||linesDraft.unavailable} activeProjectId={activeProjectId} busy={busy||longBusy} onChanged={refreshWorkspace}/>
+        </div>
+      </div>
+      {([['Script',draft],['Dialogue',linesDraft]] as const).map(([label,state])=>state.conflict||state.unavailable?
+        <div key={label} role="alert" className="flex flex-wrap gap-3 text-sm text-amber-400 items-center">
+          {label} · {state.unavailable?'Could not save your draft. Copy it before closing this tab.':'This draft changed in another tab. Choose which version to keep.'}
+          <Button size="sm" variant="outline" onClick={state.keep}>{state.unavailable?'Retry save':'Keep this tab'}</Button>
+          {state.conflict&&<Button size="sm" variant="outline" onClick={state.load}>Load other draft</Button>}
+        </div>:null)}
+      <PendingRequests busy={busy||longBusy} onSaved={refreshWorkspace}/>
 
-                {/* Speed */}
-                <div className="space-y-2">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="text-zinc-300 font-semibold text-[13px]">Speed</span>
-                    <span className="font-mono text-xs text-purple-400 bg-purple-950/20 px-1.5 py-0.5 rounded border border-purple-900/30">
-                      {speed.toFixed(1)}x
-                    </span>
-                  </div>
-                  <Slider 
-                    disabled={isV4Model || selectedModelId === 'eleven_v3'}
-                    value={[speed]} 
-                    onValueChange={(val) => setSpeed(val[0])} 
-                    max={1.2} 
-                    min={0.7} 
-                    step={0.05}
-                    className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
-                  />
-                </div>
+      {/* Navigation & Volume Row */}
+      <div className="flex flex-col justify-between gap-1 min-w-0">
+        {/* Tabs */}
+        <div role="navigation" aria-label="Studio modes" className="grid grid-cols-2 sm:grid-cols-3 @5xl:flex items-center p-1 bg-zinc-950/80 border border-zinc-800 rounded-lg w-full gap-1 min-w-0">
+          <Button
+            variant={activeTab === 'expressive' ? 'default' : 'ghost'}
+            size="sm"
+            disabled={isRecording || busy||longBusy}
+            onClick={() => setActiveTab('expressive')}
+            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
+          >
+            <Activity className="h-3.5 w-3.5 mr-1" />
+            Expressive TTS
+          </Button>
+          <Button
+            variant={activeTab === 'chunking' ? 'default' : 'ghost'}
+            size="sm"
+            disabled={isRecording || busy||longBusy}
+            onClick={() => setActiveTab('chunking')}
+            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
+          >
+            <Layers className="h-3.5 w-3.5 mr-1" />
+            Long form
+          </Button>
+          <Button
+            variant={activeTab === 'dialogue' ? 'default' : 'ghost'}
+            size="sm"
+            disabled={isRecording || busy||longBusy}
+            onClick={() => setActiveTab('dialogue')}
+            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
+          >
+            <MessageSquare className="h-3.5 w-3.5 mr-1" />
+            Dialogue
+          </Button>
+          <Button
+            variant={activeTab === 'voice2voice' ? 'default' : 'ghost'}
+            size="sm"
+            disabled={isRecording || busy||longBusy}
+            onClick={() => setActiveTab('voice2voice')}
+            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
+          >
+            <Mic className="h-3.5 w-3.5 mr-1" />
+            Voice changer
+          </Button>
+          <Button
+            variant={activeTab === 'assembly' ? 'default' : 'ghost'}
+            size="sm"
+            disabled={isRecording || busy||longBusy}
+            onClick={() => setActiveTab('assembly')}
+            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
+          >
+            <FileAudio className="h-3.5 w-3.5 mr-1" />
+            Assembly
+          </Button>
+          <Button
+            variant={activeTab === 'history' ? 'default' : 'ghost'}
+            size="sm"
+            disabled={isRecording || busy||longBusy}
+            onClick={() => setActiveTab('history')}
+            className="flex-1 rounded-md text-xs font-semibold shrink-0 h-9"
+          >
+            <History className="h-3.5 w-3.5 mr-1" />
+            History ({displayedHistory.length})
+          </Button>
+        </div>
 
-                {/* Speaker Boost Toggle */}
-                <div className="flex items-center justify-between border-t border-zinc-900 pt-3.5 mt-2">
-                  <div className="flex flex-col">
-                    <span className="text-xs font-semibold text-zinc-300">Speaker Boost</span>
-                    {!zenMode && <span className="text-xs text-zinc-500">Boost original clone similarity</span>}
-                  </div>
-                  <Switch 
-                    disabled={isV4Model}
-                    checked={isV4Model ? false : useSpeakerBoost} 
-                    onCheckedChange={setUseSpeakerBoost}
-                  />
-                </div>
-              </CardContent>
-            </Card>
+        {/* Combined Controls Toolbar (Volume, Zoom, Theme) */}
+        <details className="text-xs text-zinc-400">
+          <summary className="cursor-pointer py-2">Volume &amp; appearance</summary>        <div className="flex flex-wrap sm:flex-row items-center gap-2.5 w-full @6xl:w-auto">
+          {/* Theme Mode & Color Switcher */}
+          <div className="flex items-center gap-3 bg-zinc-950/80 border border-zinc-855 rounded-lg px-3 py-1.5 backdrop-blur-sm h-11 shrink-0 shadow-md">
+            {/* Theme color circles */}
+            <div className="flex items-center gap-1.5">
+              {/* Zinc/Default */}
+              <button
+                onClick={() => applyThemeColor('zinc')}
+                className={`h-4 w-4 rounded-full bg-zinc-500 border border-zinc-400/30 transition-all ${themeColor === 'zinc' ? 'ring-2 ring-purple-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
+                title="Default Theme"
+              />
+              {/* Midnight Purple */}
+              <button
+                onClick={() => applyThemeColor('purple')}
+                className={`h-4 w-4 rounded-full bg-purple-600 border border-purple-500/30 transition-all ${themeColor === 'purple' ? 'ring-2 ring-purple-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
+                title="Midnight Purple"
+              />
+              {/* Forest Sage */}
+              <button
+                onClick={() => applyThemeColor('green')}
+                className={`h-4 w-4 rounded-full bg-emerald-600 border border-emerald-500/30 transition-all ${themeColor === 'green' ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
+                title="Forest Sage"
+              />
+              {/* Nordic Blue */}
+              <button
+                onClick={() => applyThemeColor('blue')}
+                className={`h-4 w-4 rounded-full bg-cyan-600 border border-cyan-500/30 transition-all ${themeColor === 'blue' ? 'ring-2 ring-cyan-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
+                title="Nordic Blue"
+              />
+              {/* Amber Gold */}
+              <button
+                onClick={() => applyThemeColor('amber')}
+                className={`h-4 w-4 rounded-full bg-amber-500 border border-amber-400/30 transition-all ${themeColor === 'amber' ? 'ring-2 ring-amber-500 ring-offset-2 ring-offset-zinc-950 scale-110' : 'hover:scale-105 cursor-pointer'}`}
+                title="Amber Gold"
+              />
+            </div>
+
+            <div className="w-px h-5 bg-zinc-800 shrink-0" />
+
+            {/* Mode Toggle Button */}
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={toggleThemeMode}
+              className="h-7 w-7 text-zinc-400 hover:text-white rounded-md p-0 hover:bg-zinc-800/40"
+              title={themeMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-purple-400" />}
+            </Button>
+          </div>
+
+          {/* Global Zoom Scaler */}
+          <div className="flex items-center gap-1.5 bg-zinc-950/80 border border-zinc-855 rounded-lg px-3 py-1.5 backdrop-blur-sm text-xs shrink-0 shadow-md h-11 select-none">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => handleZoomChange(zoomLevel - 10)}
+              className="h-7 w-7 text-zinc-400 hover:text-white shrink-0 p-0 hover:bg-zinc-800/40 rounded-md font-bold text-sm"
+              title="Zoom Out"
+              disabled={zoomLevel <= 80}
+            >
+              -
+            </Button>
+            <span
+              onClick={() => handleZoomChange(100)}
+              className="text-xs font-semibold text-zinc-300 font-mono w-10 text-center cursor-pointer hover:text-purple-400 transition-colors"
+              title="Reset Zoom to 100%"
+            >
+              {zoomLevel}%
+            </span>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => handleZoomChange(zoomLevel + 10)}
+              className="h-7 w-7 text-zinc-400 hover:text-white shrink-0 p-0 hover:bg-zinc-800/40 rounded-md font-bold text-sm"
+              title="Zoom In"
+              disabled={zoomLevel >= 130}
+            >
+              +
+            </Button>
+          </div>
+
+          {/* Global Volume Slider */}
+          <div className="flex items-center gap-2.5 bg-zinc-950/80 border border-zinc-855 rounded-lg px-3.5 py-1.5 backdrop-blur-sm text-xs w-full sm:w-60 shrink-0 shadow-md h-11">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                if (globalVolume > 0) {
+                  setPreviousVolume(globalVolume);
+                  setGlobalVolume(0);
+                } else {
+                  setGlobalVolume(previousVolume > 0 ? previousVolume : 0.8);
+                }
+              }}
+              className="h-7 w-7 text-zinc-400 hover:text-white shrink-0 p-0 hover:bg-zinc-800/40 rounded-md"
+              title={globalVolume > 0 ? "Mute All" : "Unmute"}
+            >
+              {globalVolume > 0 ? <Volume2 className="h-4 w-4 text-purple-400" /> : <VolumeX className="h-4 w-4 text-zinc-500" />}
+            </Button>
+            <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider shrink-0">Vol</span>
+            <Slider
+              aria-label="Volume" value={[globalVolume * 100]}
+              onValueChange={(val) => setGlobalVolume(val[0] / 100)}
+              max={100}
+              min={0}
+              step={1}
+              className="flex-1 [&>.relative>.bg-primary]:bg-purple-500"
+            />
+            <span className="text-xs font-mono text-zinc-300 w-10 text-right shrink-0">{Math.round(globalVolume * 100)}%</span>
+          </div>
+        </div>
+        </details>
+      </div>
 
 
+<div className="grid grid-cols-1 @4xl:grid-cols-12 gap-6 min-w-0">
+
+        {/* LEFT COLUMN - Settings controls (Shown for TTS & Chunking & Dialogue) */}
+        {activeTab !== 'history' && activeTab !== 'assembly' && (
+          <div className="@4xl:col-span-4 order-last @4xl:order-first space-y-3 min-w-0">
 
 
             {/* Model & Voice Selectors */}
@@ -3657,13 +2024,13 @@ return (
               <CardHeader className="p-5 pb-3 flex flex-row items-center justify-between">
                 <CardTitle className="text-sm font-semibold flex items-center gap-1.5">
                   <Settings className="h-4 w-4 text-purple-400" />
-                  Voice & Model Discovery
+                  Model and voice
                 </CardTitle>
               </CardHeader>
               <CardContent className="px-5 pb-5 pt-0 space-y-4">
                 {/* Model */}
                 <div className="space-y-2">
-                  <Label htmlFor="model-select" className="text-sm font-semibold text-zinc-300">Upstream Model</Label>
+                  <Label htmlFor="model-select" className="text-sm font-semibold text-zinc-300">Model</Label>
                   <Select value={selectedModelId} onValueChange={handleModelChange}>
                     <SelectTrigger id="model-select" className="bg-zinc-900 border-zinc-850 text-sm h-10 flex-1 min-w-0">
                       <SelectValue placeholder="Select model" />
@@ -3674,18 +2041,18 @@ return (
                       ) : (
                         filteredModels.map(m => (
                           <SelectItem key={m.model_id} value={m.model_id} className="text-sm">
-                            {m.name} {m.model_id === 'eleven_v3' && '🔥'}
+                            {m.name}
                           </SelectItem>
                         ))
                       )}
                     </SelectContent>
                   </Select>
-                  {selectedModelId === 'eleven_v3' && !zenMode && (
-                    <div className="text-xs text-zinc-400 bg-purple-950/20 border border-purple-800/30 rounded-lg p-2.5 mt-1 flex items-start gap-1.5 leading-normal">
-                      <Info className="h-4 w-4 text-purple-400 shrink-0 mt-0.5" />
-                      <span>v3 has superior expressiveness but does not support request-stitching. For v3, seed lock, stability adjustments, and takes are used.</span>
-                    </div>
-                  )}
+                  {missingModel && <p role="alert" className="text-xs text-amber-400">Choose a compatible model. {selectedModelId} is unavailable.</p>}
+                  {!zenMode && cap.tts && <p className="text-xs text-zinc-400">
+                    {isDialogue?'Up to '+cap.maxDialogueCharacters+' characters across 10 voices.':(limit?limit.toLocaleString()+' characters · '+(cap.limitSource==='provider'?'account limit':'documented limit'):'Limit unknown')}
+                    {cap.stitching?' · Request stitching':' · No request stitching'}
+                  </p>}
+
                 </div>
 
                 {/* Voice Search & Grid */}
@@ -3694,8 +2061,8 @@ return (
                   <div className="flex gap-2">
                     <div className="relative flex-1">
                       <Search className="absolute left-3 top-3 h-4 w-4 text-zinc-500" />
-                      <Input 
-                        placeholder="Search voice name, gender, accent..." 
+                      <Input
+                        placeholder="Search voice name, gender, accent..."
                         className="pl-9 bg-zinc-900 border-zinc-850 text-sm h-10 focus-visible:ring-purple-800"
                         value={voiceSearch}
                         onChange={(e) => setVoiceSearch(e.target.value)}
@@ -3711,7 +2078,7 @@ return (
                       <Star className={`h-4 w-4 ${showFavoritesOnly ? 'fill-purple-400 text-purple-400' : ''}`} />
                     </Button>
                   </div>
-                  
+
                   <ScrollArea className="h-52 border border-zinc-850 rounded-lg bg-zinc-900/40 p-2.5">
                     {voicesLoading ? (
                       <div className="space-y-2 p-1">
@@ -3725,20 +2092,20 @@ return (
                         {/^[a-zA-Z0-9_-]{15,35}$/.test(voiceSearch.trim()) ? (
                           <div className="w-full space-y-2">
                             <span className="text-[11px] block text-zinc-400">This looks like a Custom Voice ID.</span>
-                            <Button 
-                              variant="outline" 
-                              size="sm" 
+                            <Button
+                              variant="outline"
+                              size="sm"
                               onClick={async () => {
                                 const targetId = voiceSearch.trim();
                                 handleVoiceSelect(targetId);
                                 toast.info(`Attempting to fetch voice metadata...`);
-                                
+
                                 let newVoice: CustomVoice;
                                 try {
                                   const res = await getVoice(targetId);
                                   if (res.ok) {
-                                    newVoice = { 
-                                      ...res.value, 
+                                    newVoice = {
+                                      ...res.value,
                                       isCustom: true,
                                       previewUrl: res.value.previewUrl || ((res.value as unknown as Record<string, unknown>).preview_url as string)
                                     } as CustomVoice;
@@ -3746,10 +2113,10 @@ return (
                                   } else {
                                     toast.warning(`Custom ID selected. (Metadata lookup failed: ${res.error})`);
                                     const friendlyName = prompt(
-                                      `We couldn't fetch metadata for Voice ID "${targetId}" from ElevenLabs (it might be a public/shared voice).\n\nPlease enter a name for this voice to save it:`, 
+                                      `We couldn't fetch metadata for Voice ID "${targetId}" from ElevenLabs (it might be a public/shared voice).\n\nPlease enter a name for this voice to save it:`,
                                       `Custom Voice (${targetId.substring(0, 5)})`
                                     ) || `Custom (${targetId.substring(0, 8)})`;
-                                    
+
                                     const customPreviewUrl = prompt(
                                       `Optional: Enter an audio preview URL (MP3/WAV link) for "${friendlyName}":`,
                                       ""
@@ -3766,9 +2133,9 @@ return (
                                 } catch (e) {
                                   console.error(e);
                                   toast.warning(`Custom ID selected (offline fallback).`);
-                                  
+
                                   const friendlyName = prompt(
-                                    `Offline fallback for Voice ID "${targetId}".\n\nPlease enter a name for this voice:`, 
+                                    `Offline fallback for Voice ID "${targetId}".\n\nPlease enter a name for this voice:`,
                                     `Custom Voice (${targetId.substring(0, 5)})`
                                   ) || `Custom (${targetId.substring(0, 8)})`;
 
@@ -3810,9 +2177,9 @@ return (
                           <>
                             <span>No matching voices found.</span>
                             {showFavoritesOnly && (
-                              <Button 
-                                variant="link" 
-                                size="sm" 
+                              <Button
+                                variant="link"
+                                size="sm"
                                 onClick={() => setShowFavoritesOnly(false)}
                                 className="text-purple-400 hover:text-purple-300 text-[11px] p-0 h-auto"
                               >
@@ -3828,18 +2195,18 @@ return (
                           const isSelected = selectedVoiceId === v.voiceId;
                           const isFav = favoriteVoices.includes(v.voiceId);
                           return (
-                            <div 
+                            <div
                               key={v.voiceId}
                               className={`flex items-center justify-between p-2 px-2.5 rounded-md transition-all text-xs border ${
-                                isSelected 
-                                  ? 'bg-purple-950/20 text-purple-200 font-medium border-purple-800/45 shadow-sm shadow-purple-950/50' 
-                                  : v.isCustom 
+                                isSelected
+                                  ? 'bg-purple-950/20 text-purple-200 font-medium border-purple-800/45 shadow-sm shadow-purple-950/50'
+                                  : v.isCustom
                                     ? 'bg-purple-950/5 border-purple-900/20 hover:bg-purple-950/10 text-zinc-300'
                                     : 'hover:bg-zinc-900/60 text-zinc-300 border-transparent'
                               }`}
                             >
-                              <div 
-                                className="flex-1 cursor-pointer flex items-center gap-1.5 min-w-0" 
+                              <div
+                                className="flex-1 cursor-pointer flex items-center gap-1.5 min-w-0"
                                 onClick={() => handleVoiceSelect(v.voiceId)}
                               >
                                 <span className="truncate text-[13px] font-medium text-zinc-200">{v.name}</span>
@@ -3860,9 +2227,9 @@ return (
                                 )}
                               </div>
                               <div className="flex items-center gap-1.5">
-                                <Button 
-                                  variant="ghost" 
-                                  size="icon" 
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
                                   className="h-8 w-8 text-zinc-400 hover:text-white hover:bg-zinc-800/50 rounded-md shrink-0"
                                   onClick={(e) => { e.stopPropagation(); handleVoicePreview(v.previewUrl || ((v as unknown as Record<string, unknown>).preview_url as string), v.voiceId); }}
                                 >
@@ -3876,18 +2243,18 @@ return (
                                     <Volume2 className="h-4 w-4" />
                                   )}
                                 </Button>
-                                <Button 
-                                  variant="ghost" 
-                                  size="icon" 
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
                                   className="h-8 w-8 text-zinc-500 hover:text-yellow-400 hover:bg-zinc-800/50 rounded-md shrink-0"
                                   onClick={(e) => { e.stopPropagation(); toggleFavorite(v.voiceId); }}
                                 >
                                   <Star className={`h-3.5 w-3.5 ${isFav ? 'fill-yellow-400 text-yellow-400' : ''}`} />
                                 </Button>
                                 {v.isCustom && (
-                                  <Button 
-                                    variant="ghost" 
-                                    size="icon" 
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
                                     className="h-8 w-8 text-zinc-500 hover:text-red-400 hover:bg-zinc-800/50 rounded-md shrink-0"
                                     onClick={(e) => deleteCustomVoice(v.voiceId, e)}
                                     title="Delete custom voice"
@@ -3902,9 +2269,9 @@ return (
 
                         {filteredVoices.length > voiceListLimit && (
                           <div className="pt-2 pb-1 text-center">
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
+                            <Button
+                              variant="ghost"
+                              size="sm"
                               onClick={() => setVoiceListLimit(prev => prev + 100)}
                               className="text-xs text-purple-400 hover:text-purple-300 hover:bg-purple-950/20 w-full font-medium h-8"
                             >
@@ -3921,23 +2288,23 @@ return (
                     <div className="space-y-2.5 p-3 bg-zinc-900/60 border border-zinc-800/80 rounded-lg mt-2">
                       <div className="flex justify-between items-center">
                         <span className="text-[10px] font-bold text-purple-400 tracking-wider uppercase">Bulk Import Voice IDs</span>
-                        <Button 
-                          variant="ghost" 
-                          size="icon" 
-                          className="h-5 w-5 text-zinc-500 hover:text-white" 
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-5 w-5 text-zinc-500 hover:text-white"
                           onClick={() => setIsImportOpen(false)}
                         >
                           <X className="h-3.5 w-3.5" />
                         </Button>
                       </div>
-                      <Textarea 
+                      <Textarea
                         placeholder="Paste Voice IDs (one per line, or comma-separated)..."
                         value={bulkImportText}
                         onChange={(e) => setBulkImportText(e.target.value)}
                         className="bg-zinc-950 border-zinc-850 text-xs min-h-[90px] text-zinc-300 placeholder:text-zinc-700 leading-relaxed font-mono focus-visible:ring-purple-800"
                       />
-                      <Button 
-                        size="sm" 
+                      <Button
+                        size="sm"
                         onClick={executeBulkImport}
                         className="w-full bg-purple-600 hover:bg-purple-700 text-xs font-semibold h-8"
                       >
@@ -3954,29 +2321,29 @@ return (
                         Custom: {voices.filter(v => v.isCustom).length}
                       </span>
                     </div>
-                    
+
                     <div className="grid grid-cols-3 gap-2">
-                      <Button 
-                        variant="outline" 
-                        size="sm" 
+                      <Button
+                        variant="outline"
+                        size="sm"
                         onClick={() => setIsImportOpen(!isImportOpen)}
                         className={`text-xs h-8 px-3 border-zinc-800 hover:text-purple-300 font-semibold ${isImportOpen ? 'bg-purple-950/20 text-purple-400 border-purple-800/30' : 'bg-zinc-900 text-zinc-400'}`}
                         title="Bulk import Voice IDs (CSV/Lines)"
                       >
                         <Plus className="h-3.5 w-3.5 mr-1 shrink-0" /> Import
                       </Button>
-                      <Button 
-                        variant="outline" 
-                        size="sm" 
+                      <Button
+                        variant="outline"
+                        size="sm"
                         onClick={handleExportVoices}
                         className="text-xs h-8 px-3 bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-purple-300 font-semibold"
                         title="Export custom voices to JSON file"
                       >
                         <Download className="h-3.5 w-3.5 mr-1 shrink-0" /> Export
                       </Button>
-                      <Button 
-                        variant="outline" 
-                        size="sm" 
+                      <Button
+                        variant="outline"
+                        size="sm"
                         onClick={handleClearCustomVoices}
                         className="text-xs h-8 px-3 bg-zinc-900 border-zinc-800 text-zinc-500 hover:text-red-400 hover:border-red-900/30 font-semibold"
                         title="Wipe all custom voices from browser database"
@@ -3989,36 +2356,222 @@ return (
               </CardContent>
             </Card>
 
+            {/* Voice Settings Sliders */}
+            <Card className="border-zinc-800 bg-zinc-950/40 backdrop-blur-sm">
+              <CardHeader className="p-5 pb-3 flex flex-col space-y-2">
+                <CardTitle className="text-sm font-semibold flex items-center gap-1.5">
+                  <Sliders className="h-4 w-4 text-purple-400" />
+                  Voice Settings
+                </CardTitle>
+                <div className="grid grid-cols-3 gap-1 bg-zinc-900/60 p-1 rounded-md border border-zinc-850 w-full mt-1.5 shrink-0">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => applyPreset('creative')}
+                    className="text-[11px] h-7 bg-transparent hover:bg-zinc-850 text-zinc-300 hover:text-white px-2 py-0"
+                  >
+                    Creative
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => applyPreset('balanced')}
+                    className="text-[11px] h-7 bg-transparent hover:bg-zinc-850 text-zinc-300 hover:text-white px-2 py-0"
+                  >
+                    Balanced
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => applyPreset('robust')}
+                    className="text-[11px] h-7 bg-transparent hover:bg-zinc-850 text-zinc-300 hover:text-white px-2 py-0"
+                  >
+                    Robust
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="px-5 pb-5 pt-0 space-y-4">
+                <TooltipProvider delayDuration={300}>
+                  {/* Stability */}
+                  <div className="space-y-2">
+                    <div className="flex justify-between items-center text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-zinc-300 font-semibold text-[13px]">Stability</span>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Info className="h-3.5 w-3.5 text-zinc-500 hover:text-zinc-300 cursor-help transition-colors" />
+                          </TooltipTrigger>
+                          <TooltipContent className="bg-zinc-900 border border-zinc-800 text-zinc-300 max-w-[280px] p-3 shadow-xl">
+                            <p className="font-semibold text-zinc-100 mb-1">Stability</p>
+                            <p>Lower values vary the delivery. Higher values make the next take more predictable.</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
+                      <span className="font-mono text-xs text-purple-400 bg-purple-950/20 px-1.5 py-0.5 rounded border border-purple-900/30">
+                        {Math.round(effectiveStability * 100)}%
+                      </span>
+                    </div>
+                    <Slider
+                      aria-label="Stability" value={[effectiveStability]}
+                      onValueChange={(val) => setStability(val[0])}
+                      max={1}
+                      min={0}
+                      step={cap.stabilityStep}
+                      className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
+                    />
+                    {!zenMode && (
+                      <div className="flex justify-between text-xs text-zinc-500">
+                        <span>Variable / Expressive</span>
+                        <span>Stable Narration</span>
+                      </div>
+                    )}
+                  </div>
 
+                  {/* Similarity Boost */}
+                  {(isDialogue?cap.dialogueSimilarity:cap.similarity) && <div className="space-y-2">
+                    <div className="flex justify-between items-center text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-zinc-300 font-semibold text-[13px]">Clarity / Similarity</span>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Info className="h-3.5 w-3.5 text-zinc-500 hover:text-zinc-300 cursor-help transition-colors" />
+                          </TooltipTrigger>
+                          <TooltipContent className="bg-zinc-900 border border-zinc-800 text-zinc-300 max-w-[280px] p-3 shadow-xl">
+                            <p className="font-semibold text-zinc-100 mb-1">Similarity Boost</p>
+                            <p>Higher similarity matches the source voice more closely and may reproduce recording noise.</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
+                      <span className="font-mono text-xs text-purple-400 bg-purple-950/20 px-1.5 py-0.5 rounded border border-purple-900/30">
+                        {Math.round(similarityBoost * 100)}%
+                      </span>
+                    </div>
+                    <Slider
+                      aria-label="Similarity" value={[similarityBoost]}
+                      onValueChange={(val) => setSimilarityBoost(val[0])}
+                      max={1}
+                      min={0}
+                      step={0.01}
+                      className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
+                    />
+                    {!zenMode && (
+                      <div className="flex justify-between text-xs text-zinc-500">
+                        <span>Natural Variance</span>
+                        <span>High Similarity</span>
+                      </div>
+                    )}
+                  </div>}
 
-            {/* Seed Control & Output Format */}
+                  {/* Style Exaggeration */}
+                  {cap.style && !isDialogue && (
+                    <div className="space-y-2">
+                      <div className="flex justify-between items-center text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-zinc-300 font-semibold text-[13px]">Style Exaggeration</span>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Info className="h-3.5 w-3.5 text-zinc-500 hover:text-zinc-300 cursor-help transition-colors" />
+                            </TooltipTrigger>
+                            <TooltipContent className="bg-zinc-900 border border-zinc-800 text-zinc-300 max-w-[280px] p-3 shadow-xl">
+                              <p className="font-semibold text-zinc-100 mb-1">Style Exaggeration</p>
+                              <p>Adds emphasis. Start at zero and listen for artifacts before increasing it.</p>
+                            </TooltipContent>
+                          </Tooltip>
+                        </div>
+                        <span className="font-mono text-xs text-purple-400 bg-purple-950/20 px-1.5 py-0.5 rounded border border-purple-900/30">
+                          {Math.round(style * 100)}%
+                        </span>
+                      </div>
+                      <Slider
+                        value={[style]}
+                        onValueChange={(val) => setStyle(val[0])}
+                        max={1}
+                        min={0}
+                        step={0.01}
+                        className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
+                      />
+                      {!zenMode && (
+                        <div className="flex justify-between text-xs text-zinc-500">
+                          <span>More Neutral</span>
+                          <span>Stronger Accent/Intonation</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </TooltipProvider>
+
+                {/* Speed */}
+                {cap.speed && !isDialogue && <div className="space-y-2">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="text-zinc-300 font-semibold text-[13px]">Speed</span>
+                    <span className="font-mono text-xs text-purple-400 bg-purple-950/20 px-1.5 py-0.5 rounded border border-purple-900/30">
+                      {speed.toFixed(1)}x
+                    </span>
+                  </div>
+                  <Slider
+                    aria-label="Speed"
+                    value={[speed]}
+                    onValueChange={(val) => setSpeed(val[0])}
+                    max={1.2}
+                    min={0.7}
+                    step={0.05}
+                    className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
+                  />
+                </div>}
+
+                {/* Speaker Boost Toggle */}
+                {cap.speakerBoost && !isDialogue && <div className="flex items-center justify-between border-t border-zinc-900 pt-3.5 mt-2">
+                  <div className="flex flex-col">
+                    <span className="text-xs font-semibold text-zinc-300">Speaker Boost</span>
+                    {!zenMode && <span className="text-xs text-zinc-500">Boost original clone similarity</span>}
+                  </div>
+                  <Switch
+                    aria-label="Speaker boost" checked={useSpeakerBoost}
+
+                    onCheckedChange={setUseSpeakerBoost}
+                  />
+                </div>}
+              </CardContent>
+            </Card>
+
+            <details className="rounded-lg border border-zinc-800 p-3">
+              <summary className="cursor-pointer font-medium text-sm">{isSts?'Output format':'Advanced · Seed, language & output'}</summary>
             <Card className="border-zinc-800 bg-zinc-950/40 backdrop-blur-sm">
               <CardContent className="p-5 space-y-4">
-                {/* Seed */}
+                {/* Seed */}                {!isSts&&<>
                 <div className="space-y-2">
                   <Label htmlFor="seed-input" className="text-sm font-semibold text-zinc-300 flex flex-wrap items-center justify-between gap-1.5">
                     <span>Sampling Seed</span>
                     <span className="text-xs text-zinc-500 font-normal shrink-0">Empty for random</span>
                   </Label>
                   <div className="flex gap-2">
-                    <Input 
-                      id="seed-input" 
-                      placeholder="e.g. 133742 (0..4294967295)" 
+                    <Input
+                      id="seed-input"
+                      placeholder="e.g. 133742 (0..4294967295)"
                       value={seed}
                       onChange={(e) => setSeed(e.target.value.replace(/[^0-9]/g, ''))}
                       className="bg-zinc-900 border-zinc-855 text-sm h-10 flex-1"
                     />
-                    <Button 
-                      variant="outline" 
-                      size="icon" 
-                      onClick={() => setIsSeedLocked(!isSeedLocked)}
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      aria-label={isSeedLocked?"Unlock seed":"Lock seed"} onClick={() => setIsSeedLocked(!isSeedLocked)}
                       className={`h-10 w-10 border-zinc-850 shrink-0 ${isSeedLocked ? 'bg-zinc-800 text-zinc-100 border-zinc-700' : 'bg-zinc-900 text-zinc-400'}`}
                       title={isSeedLocked ? 'Seed locked' : 'Seed unlocked'}
                     >
                       {isSeedLocked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
                     </Button>
                   </div>
-                </div>
+                </div>                </>}
+                {cap.languageCode&&<label className="block text-xs">Language override
+                  <Input list="language-codes" placeholder="Auto (or en, uk, ro…)" maxLength={3} value={language} onChange={e=>setLanguage(e.target.value.toLowerCase())}/>
+                  <datalist id="language-codes">{cap.languages.map(l=><option key={l.language_id} value={l.language_id}>{l.name}</option>)}</datalist></label>}
+                {cap.cloneStrength&&<label className="block text-xs">Clone strength · fine-tuned professional clones only
+                  <Input type="number" placeholder="Provider default" min={0} max={1} step={.05} value={clone} onChange={e=>setClone(e.target.value)}/></label>}
+                {cap.dictionaries&&<details className="text-xs"><summary className="cursor-pointer">Pronunciation dictionary</summary>
+                  <Input aria-label="Pronunciation dictionary ID" value={dictionary} onChange={e=>setDictionary(e.target.value)} placeholder="Dictionary ID"/>
+                  <Input aria-label="Dictionary version ID" value={dictionaryVersion} onChange={e=>setDictionaryVersion(e.target.value)} placeholder="Version ID"/>
+                </details>}
 
                 {/* Format selection */}
                 <div className="space-y-3.5 pt-1">
@@ -4029,13 +2582,15 @@ return (
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent className="bg-zinc-900 border-zinc-800 text-zinc-200">
-                        {OUTPUT_FORMATS.map(f => (
-                          <SelectItem key={f.value} value={f.value} className="text-sm">{f.label}</SelectItem>
+                        {cap.outputFormats.map(f => (
+                          <SelectItem key={f} value={f}>{OUTPUT_FORMATS.find(opt=>opt.value===f)?.label||f}</SelectItem>
                         ))}
+
+
                       </SelectContent>
                     </Select>
                   </div>
-                  
+
                   <div className="space-y-2">
                     <Label htmlFor="norm-select" className="text-sm font-semibold text-zinc-300">Text Normalization</Label>
                     <Select value={applyTextNormalization} onValueChange={(val: string) => setApplyTextNormalization(val as 'auto' | 'on' | 'off')}>
@@ -4051,19 +2606,28 @@ return (
                   </div>
                 </div>
 
-                {/* Timestamps switch */}
+                {/* Timestamps switch */}                {cap.tts&&<div className="space-y-2 border-t pt-3">
+                  <label className="flex items-center justify-between gap-3 text-xs">Enterprise zero retention
+                    <Switch checked={zeroRetention} onCheckedChange={value=>{
+                      setZeroRetention(value)
+                      safeSetLocalStorage('tts-workbench-zero-retention',String(value))
+                    }} aria-label="Enterprise zero retention"/>
+                  </label>
+                  <p className="text-xs text-zinc-400">{zeroRetention?'Provider history and request stitching disabled. Requires an eligible account.':'ElevenLabs may retain submitted text and audio under your account settings.'}</p>
+                </div>}
+                {cap.alignment && <>
                 <div className="flex items-center justify-between border-t border-zinc-900 pt-3.5 text-xs mt-2">
                   <div className="flex flex-col">
                     <span className="text-xs font-semibold text-zinc-300">Generate Character Alignment</span>
                     <span className="text-xs text-zinc-500">Return timing JSON for subtitle export</span>
                   </div>
-                  <Switch 
-                    checked={withTimestamps} 
+                  <Switch
+                    aria-label="Generate character alignment" checked={withTimestamps}
                     onCheckedChange={setWithTimestamps}
                   />
-                </div>
+                </div></>}
               </CardContent>
-            </Card>
+            </Card>            </details>
 
             {/* API Usage & Economy Widget */}
             <Card className="border-zinc-800 bg-zinc-950/40 backdrop-blur-sm">
@@ -4087,7 +2651,7 @@ return (
                       </span>
                     </div>
                     <div className="w-full bg-zinc-900 rounded-full h-1.5 overflow-hidden">
-                      <div 
+                      <div
                         className="bg-purple-500 h-1.5 rounded-full transition-all duration-300"
                         style={{ width: `${Math.max(0, Math.min(100, ((subInfo.characterLimit - subInfo.characterCount) / subInfo.characterLimit) * 100))}%` }}
                       />
@@ -4132,8 +2696,8 @@ return (
                 <span className="font-semibold text-zinc-300">Zen Focus Mode</span>
                 <span className="text-[10px] text-zinc-500">Hide dashboard guides and footnotes</span>
               </div>
-              <Switch 
-                checked={zenMode} 
+              <Switch
+                checked={zenMode}
                 onCheckedChange={toggleZenMode}
               />
             </div>
@@ -4142,49 +2706,47 @@ return (
         )}
 
         {/* RIGHT COLUMN - Tab Contents */}
-        {activeTab !== 'history' && activeTab !== 'assembly' && (
-          <div className="@4xl:col-span-8 space-y-5 min-w-0">
-            {isApiKeyMissing && (
-              <div className="p-4 bg-red-950/20 border border-red-900/35 rounded-lg text-xs flex flex-col gap-1.5 text-red-200">
-                <div className="flex items-center gap-2 font-semibold">
-                  <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
-                  <span>ElevenLabs API Key Missing</span>
-                </div>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  You can explore configurations, write scripts, use the Snippet Library, and switch projects, but audio generation is disabled. Please input your key in the bottom-left sidebar panel to start generating.
-                </p>
-              </div>
-            )}
-            
+          <div className="@4xl:col-span-8 space-y-4 min-w-0" hidden={activeTab==='history'||activeTab==='assembly'}>
+            {isApiKeyMissing && <p className="text-sm text-zinc-400">Write and edit locally. Use <strong>Set API Key</strong> to generate speech.</p>}
+            {activeTab!=='history'&&activeTab!=='assembly'&&<div className="flex items-center flex-wrap gap-2 text-xs">
+              <button className="@4xl:hidden border border-zinc-700 rounded-md px-3 py-2 max-w-full truncate hover:border-purple-400"
+                onClick={()=>{document.getElementById('model-select')?.scrollIntoView({block:'center'});document.getElementById('model-select')?.focus()}}>
+                {model?.name||selectedModelId} · {voice?.name||'Choose voice'} · Settings
+              </button>
+              {rateLimitSeconds>0 && <span role="status">Wait {rateLimitSeconds}s before submitting again.</span>}
+            </div>}
+            {configIssue&&activeTab!=='expressive'&&activeTab!=='dialogue'&&<p role="alert" className="text-xs text-amber-400">{configIssue}</p>}
+
+
             {/* Tab: Expressive TTS */}
             {activeTab === 'expressive' && (
-              <Card className="border-zinc-800 bg-zinc-950/20">
-                <CardHeader className="py-4">
-                  <CardTitle className="text-sm font-semibold flex justify-between items-center">
+              <Card className="border-zinc-800 bg-zinc-950/20 py-4 gap-3">
+                <CardHeader className="px-4">
+                  <CardTitle className="text-sm font-semibold flex flex-wrap gap-1 justify-between items-center">
                     <span>Source Script</span>
                     {!zenMode && (
-                      <span className="text-xs text-zinc-500 font-normal">Supports v3 Inline tags & IPA</span>
+                      <span className="text-xs text-zinc-400 font-normal">{cap.tags?"Audio tags supported":"Plain text"}</span>
                     )}
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="p-5 space-y-4">
+                <CardContent className="px-4 space-y-3">
                   <div className="relative">
-                    <Textarea 
-                      ref={textareaRef}
-                      placeholder="Enter script text here... (Example: This is a [happy] sentence, cleared for rendering...)"
+                    <Textarea
+                      aria-label="Source script" ref={textareaRef}
+                      placeholder="Write or paste your script…"
                       className="bg-zinc-900 border-zinc-850 text-sm min-h-[160px] md:min-h-[220px] max-h-[500px] resize-y text-zinc-100 leading-relaxed focus-visible:ring-purple-800 p-3.5"
                       value={text}
                       onChange={(e) => setText(e.target.value)}
                     />
-                    <div className={`absolute right-3.5 bottom-3.5 text-xs font-mono bg-zinc-950/60 px-1.5 py-0.5 rounded border border-zinc-800/35 transition-colors ${text.length > 5000 ? 'text-red-400 border-red-900/50' : 'text-zinc-500'}`}>
-                      {text.length.toLocaleString()} / 5000
+                    <div className={`absolute right-3.5 bottom-3.5 text-xs font-mono bg-zinc-950/60 px-1.5 py-0.5 rounded border border-zinc-800/35 transition-colors ${limit && charCount > limit ? 'text-red-400 border-red-900/50' : 'text-zinc-500'}`}>
+                      {charCount.toLocaleString()} / {limit?.toLocaleString()||'unknown'}
                     </div>
                   </div>
 
                   {/* Emotion tag quick links */}
-                  <div className="space-y-2 border-t border-zinc-900/60 pt-3.5">
+                  {cap.tags&&<div className="space-y-2 border-t border-zinc-900/60 pt-3.5">
                     <div className="flex justify-between items-center">
-                      <button 
+                      <button
                         onClick={() => setShowTags(!showTags)}
                         className="flex justify-between items-center text-[11px] font-bold uppercase tracking-wider text-zinc-400 hover:text-zinc-200 transition-colors flex-1"
                       >
@@ -4195,8 +2757,8 @@ return (
                         <ChevronDown className={`h-4 w-4 text-zinc-500 transition-transform duration-200 ${showTags ? 'rotate-180' : ''}`} />
                       </button>
                       {showTags && !isAddingTag && (
-                        <button 
-                          onClick={() => setIsAddingTag(true)} 
+                        <button
+                          onClick={() => setIsAddingTag(true)}
                           className="text-purple-400 hover:text-purple-300 font-bold lowercase text-xs flex items-center gap-0.5 ml-3 shrink-0"
                         >
                           + Custom Tag
@@ -4232,9 +2794,9 @@ return (
                           </div>
                         </div>
                         <div className="flex justify-end gap-2 pt-1.5">
-                          <Button 
-                            variant="ghost" 
-                            size="sm" 
+                          <Button
+                            variant="ghost"
+                            size="sm"
                             onClick={() => {
                               setIsAddingTag(false);
                               setNewTagLabel('');
@@ -4244,8 +2806,8 @@ return (
                           >
                             Cancel
                           </Button>
-                          <Button 
-                            size="sm" 
+                          <Button
+                            size="sm"
                             onClick={saveCustomTag}
                             className="h-7 text-xs bg-purple-600 hover:bg-purple-700 text-white font-bold px-3"
                           >
@@ -4258,9 +2820,9 @@ return (
                     {showTags && (
                       <div className="flex flex-wrap gap-1.5 pt-1.5 animate-in fade-in slide-in-from-top-1 duration-200">
                         {EMOTION_TAGS.map(t => (
-                          <Button 
+                          <Button
                             key={t.tag}
-                            variant="outline" 
+                            variant="outline"
                             size="sm"
                             onClick={() => insertTag(t.tag)}
                             className="text-[11px] h-7 px-3 rounded-full bg-zinc-900 border-zinc-800 hover:border-purple-600/40 hover:bg-purple-950/10 hover:text-purple-300 transition-all duration-200 font-medium"
@@ -4270,13 +2832,13 @@ return (
                         ))}
 
                         {customTags.map(t => (
-                          <div 
+                          <div
                             key={t.tag}
                             onClick={() => insertTag(t.tag)}
                             className="group flex items-center gap-1.5 text-[11px] h-7 px-3 rounded-full bg-purple-950/10 border border-purple-900/40 text-purple-300 hover:bg-purple-900/20 hover:text-white cursor-pointer select-none transition-all duration-200 font-medium"
                           >
                             <span>{t.label}</span>
-                            <span 
+                            <span
                               onClick={(e) => deleteCustomTag(t.tag, e)}
                               className="text-purple-500 hover:text-red-400 opacity-0 group-hover:opacity-100 font-bold ml-1.5 text-[10px] transition-opacity duration-150"
                               title="Delete tag"
@@ -4287,12 +2849,12 @@ return (
                         ))}
                       </div>
                     )}
-                  </div>
+                  </div>}
 
                   {/* Snippets Library */}
                   <div className="space-y-2 border-t border-zinc-900/60 pt-3.5">
                     <div className="flex justify-between items-center">
-                      <button 
+                      <button
                         onClick={() => setShowSnippets(!showSnippets)}
                         className="flex justify-between items-center text-[11px] font-bold uppercase tracking-wider text-zinc-400 hover:text-zinc-200 transition-colors flex-1"
                       >
@@ -4315,14 +2877,14 @@ return (
                         ) : (
                           <div className="flex flex-wrap gap-1.5">
                             {snippets.map(s => (
-                              <div 
-                                key={s.id} 
+                              <div
+                                key={s.id}
                                 onClick={() => setText(s.text)}
                                 className="group flex items-center gap-1.5 text-xs h-7 px-3 bg-zinc-900/40 border border-zinc-800 hover:border-purple-800/35 hover:bg-zinc-800 hover:text-white rounded-full cursor-pointer select-none transition-all duration-200"
                                 title={s.text}
                               >
                                 <span>{s.title}</span>
-                                <span 
+                                <span
                                   onClick={(e) => deleteSnippet(s.id, e)}
                                   className="text-zinc-500 hover:text-red-400 opacity-0 group-hover:opacity-100 font-bold ml-1 text-[10px] transition-opacity duration-150"
                                   title="Delete template"
@@ -4337,11 +2899,12 @@ return (
                     )}
                   </div>
 
+                  {preflight}
                   <div className="pt-3.5 border-t border-zinc-900 flex flex-wrap items-center justify-between gap-3.5 mt-2">
                     <div className="flex flex-wrap items-center gap-3 text-sm">
                       <span className="text-zinc-400 font-semibold">Takes Count:</span>
-                      <Select 
-                        value={isSeedLocked ? '1' : takesCount.toString()} 
+                      <Select
+                        value={isSeedLocked ? '1' : takesCount.toString()}
                         onValueChange={(val) => setTakesCount(Number(val))}
                         disabled={isSeedLocked}
                       >
@@ -4360,21 +2923,20 @@ return (
                       {isSeedLocked && (
                         <div className="flex items-center gap-1.5 text-[11px] text-amber-300 bg-amber-950/40 border border-amber-800/40 px-3 py-1.5 rounded-md">
                           <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                          <span>При зафиксированном Seed повторные тейки будут одинаковыми (1 тейк). Снимите 🔒 Seed для выбора 1–5 вариантов.</span>
+                          <span>Locking a seed limits generation to one take. Unlock it to compare variations.</span>
                         </div>
                       )}
                     </div>
 
-                    <Button 
-                      id="generate-btn"
-                      onClick={handleGenerate} 
-                      disabled={isGenerating || !text.trim() || !selectedVoiceId || isApiKeyMissing || rateLimitSeconds > 0}
+                    <Button
+                      id="expressive-generate-btn" onClick={handleGenerate}
+                      disabled={unavailable || !text.trim() || !!blocked}
                       className="btn-interactive-lift bg-purple-600 hover:bg-purple-700 text-white font-bold text-sm rounded-md min-w-[180px] h-10"
                     >
                       {isApiKeyMissing ? (
                         'API Key Required'
                       ) : rateLimitSeconds > 0 ? (
-                        `ElevenLabs просит подождать... ${rateLimitSeconds}с`
+                        `Please wait ${rateLimitSeconds}s`
                       ) : isGenerating ? (
                         <>
                           <div className="mini-wave-container">
@@ -4396,172 +2958,9 @@ return (
               </Card>
             )}
 
-            {/* Tab: Chunk Narration */}
-            {activeTab === 'chunking' && (
-              <Card className="border-zinc-800 bg-zinc-950/20">
-                <CardHeader className="p-5 pb-3">
-                  <CardTitle className="text-sm font-semibold">Long-form Paragraph Stitching</CardTitle>
-                  {!zenMode && (
-                    <CardDescription className="text-xs text-zinc-500 mt-1 leading-normal">
-                      Split a long script by paragraphs. Generates sequentially passing previous IDs for voice consistency.
-                    </CardDescription>
-                  )}
-                </CardHeader>
-                <CardContent className="px-5 pb-5 pt-0 space-y-4">
-                  <div className="space-y-3">
-                    <div className="space-y-2">
-                      <Label htmlFor="chunk-editor" className="text-sm font-semibold text-zinc-300">Full Text</Label>
-                      <Textarea 
-                        id="chunk-editor"
-                        placeholder="Paste your long script here. Select a splitting method below and click Split."
-                        className="bg-zinc-900 border-zinc-855 text-sm min-h-[140px] max-h-[400px] resize-y text-zinc-100 leading-relaxed p-3.5 focus-visible:ring-purple-800"
-                        value={chunkText}
-                        onChange={(e) => setChunkText(e.target.value)}
-                      />
-                    </div>
-                    
-                    <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
-                      <div className="flex-1 space-y-2">
-                        <Label htmlFor="split-method-select" className="text-sm font-semibold text-zinc-300">Splitting Method</Label>
-                        <Select value={splitMethod} onValueChange={(val) => setSplitMethod(val as 'paragraphs' | 'lines' | 'sentences' | 'smart')}>
-                          <SelectTrigger id="split-method-select" className="bg-zinc-900 border-zinc-855 text-sm h-10">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent className="bg-zinc-900 border-zinc-800 text-zinc-200">
-                            <SelectItem value="paragraphs" className="text-sm">Paragraphs (Double Empty Line)</SelectItem>
-                            <SelectItem value="lines" className="text-sm">Lines (Single Line Break)</SelectItem>
-                            <SelectItem value="sentences" className="text-sm">Sentences (Punctuation .!?)</SelectItem>
-                            <SelectItem value="smart" className="text-sm">Smart Split (Grouped sentences ~1000 chars)</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      
-                      <Button 
-                        size="sm" 
-                        onClick={handleSplitChunks} 
-                        className="bg-purple-600 hover:bg-purple-700 text-white text-xs h-10 px-4 font-bold shrink-0 shadow-md transition-all active:translate-y-[1px]"
-                      >
-                        Split Into Chunks
-                      </Button>
-                    </div>
-
-                    {/* Dynamic splitting method description */}
-                    <div className="text-xs text-zinc-400 bg-purple-950/10 border border-purple-900/20 rounded-lg p-3 mt-2 flex gap-2.5 leading-normal">
-                      <Info className="h-4 w-4 text-purple-400 shrink-0 mt-0.5" />
-                      <div className="space-y-1">
-                        {splitMethod === 'paragraphs' && (
-                          <>
-                            <span className="font-semibold text-zinc-200 block">Paragraphs (Double Empty Line)</span>
-                            <span className="leading-relaxed">Best for structured books, articles, or narration scripts. Splits text only where there is an empty line between paragraphs. Provides natural, structured speech flows.</span>
-                          </>
-                        )}
-                        {splitMethod === 'lines' && (
-                          <>
-                            <span className="font-semibold text-zinc-200 block">Lines (Single Line Break)</span>
-                            <span className="leading-relaxed">Best for poetry, structured dialogues, lists, or vocabulary exercises. Splits text at every single carriage return (`\n`).</span>
-                          </>
-                        )}
-                        {splitMethod === 'sentences' && (
-                          <>
-                            <span className="font-semibold text-zinc-200 block">Sentences (Punctuation .!?)</span>
-                            <span className="leading-relaxed">Splits strictly sentence by sentence. Excellent for micro-narration control, interactive flashcards, or short child-oriented prompts.</span>
-                          </>
-                        )}
-                        {splitMethod === 'smart' && (
-                          <>
-                            <span className="font-semibold text-zinc-200 block">Smart Split (Grouped sentences ~1000 chars) [Recommended]</span>
-                            <span className="leading-relaxed">Intelligently bundles sentences into blocks under 1000 characters. Ensures that sentences are never cut off mid-speech, keeping long narrations natural, cohesive, and cost-efficient.</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {chunks.length > 0 && (
-                    <div className="space-y-3.5 pt-2">
-                      <div className="flex justify-between items-center">
-                        <Label className="text-sm font-semibold text-zinc-300">Sequence Editor ({chunks.length} chunks)</Label>
-                        <span className="text-xs text-zinc-500 font-mono">You can edit individual chunks below before generating</span>
-                      </div>
-                      
-                      <div className="max-h-[360px] overflow-y-auto border border-zinc-850 rounded-lg bg-zinc-900/40 p-2.5 space-y-3 custom-scrollbar">
-                        {chunks.map((c, idx) => (
-                          <div key={idx} className="relative bg-zinc-950/60 border border-zinc-900/50 rounded-lg p-2.5 flex items-start gap-2.5 group">
-                            <span className="font-bold text-purple-400 text-xs mt-2 shrink-0 w-16 text-right select-none">
-                              Chunk {idx + 1}
-                            </span>
-                            <Textarea 
-                              value={c}
-                              onChange={(e) => {
-                                const updated = [...chunks];
-                                updated[idx] = e.target.value;
-                                setChunks(updated);
-                              }}
-                              placeholder="Enter chunk script..."
-                              className="bg-zinc-900 border-zinc-850 text-xs h-24 max-h-[140px] resize-y overflow-y-auto text-zinc-200 leading-relaxed focus-visible:ring-purple-800 flex-1 py-2 px-3"
-                            />
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => {
-                                const updated = [...chunks];
-                                updated.splice(idx, 1);
-                                setChunks(updated);
-                                toast.info(`Chunk ${idx + 1} deleted.`);
-                              }}
-                              className="h-8 w-8 text-zinc-500 hover:text-red-400 shrink-0 self-center transition-all duration-200 hover:bg-red-950/20"
-                              title="Delete this chunk"
-                            >
-                              <Trash className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="flex justify-between items-center pt-3.5 border-t border-zinc-900/60 mt-2">
-                        <Button 
-                          variant="outline" 
-                          size="sm" 
-                          onClick={() => {
-                            setChunks([...chunks, '']);
-                            toast.success('Empty chunk appended to the end.');
-                          }}
-                          className="bg-zinc-900 border-zinc-850 text-xs h-8 px-3 font-semibold"
-                        >
-                          <Plus className="h-3.5 w-3.5 mr-1" /> Add Empty Chunk
-                        </Button>
-                        
-                        <Button 
-                          onClick={handleGenerateChunks} 
-                          disabled={isGeneratingChunks || chunks.length === 0 || isApiKeyMissing || rateLimitSeconds > 0}
-                          className="btn-interactive-lift bg-purple-600 hover:bg-purple-700 text-white text-sm font-bold h-10 min-w-[180px]"
-                        >
-                          {isApiKeyMissing ? (
-                            'API Key Required'
-                          ) : rateLimitSeconds > 0 ? (
-                            `ElevenLabs просит подождать... ${rateLimitSeconds}с`
-                          ) : isGeneratingChunks ? (
-                            <>
-                              <div className="mini-wave-container">
-                                <span className="mini-wave-bar" />
-                                <span className="mini-wave-bar" />
-                                <span className="mini-wave-bar" />
-                              </div>
-                              Sequencing Chunks...
-                            </>
-                          ) : (
-                            <>
-                              <Layers className="h-4 w-4 mr-1.5" />
-                              Generate Sequence
-                            </>
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            )}
+            {longOpened && <LongformStudio hidden={activeTab!=='chunking'} settings={settings} disabled={unavailable||!!configIssue} voiceName={voice?.name||selectedVoiceId}
+               projectId={activeProjectId} initialText={chunkText} initialJobId={initialJobId} transferId={transferId}
+               onDraftChange={setLongDraft} onBusyChange={setLongBusy} creditLimit={creditCap} onCreditLimitChange={setCreditCap} onSaved={refreshWorkspace} onApiError={handleApiError}/>}
 
             {/* Tab: Dialogue */}
             {activeTab === 'dialogue' && (
@@ -4577,8 +2976,8 @@ return (
                 <CardContent className="px-5 pb-5 pt-0 space-y-4">
                   <div className="space-y-3.5 max-h-[350px] overflow-y-auto pr-1">
                     {dialogueLines.map((line, idx) => (
-                      <div 
-                        key={line.id} 
+                      <div
+                        key={line.id}
                         className="flex gap-2 items-start bg-zinc-950/60 border border-zinc-900 rounded-lg p-2.5 relative group"
                         draggable
                         onDragStart={(e) => handleDragStart(e, idx)}
@@ -4595,8 +2994,8 @@ return (
                           {/* Voice select */}
                           <div className="flex items-center gap-2">
                             <span className="text-xs text-zinc-400 font-bold font-mono min-w-[36px]">#{idx + 1}</span>
-                            <Select 
-                              value={line.voiceId} 
+                            <Select
+                              value={line.voiceId}
                               onValueChange={(val) => updateDialogueLine(idx, 'voiceId', val)}
                             >
                               <SelectTrigger className="bg-zinc-900 border-zinc-855 text-xs h-8 w-44">
@@ -4610,27 +3009,27 @@ return (
                             </Select>
                           </div>
 
-                          <Textarea 
+                          <Textarea
                             placeholder="Enter text spoken by this voice..."
                             className="bg-zinc-900 border-zinc-855 text-sm min-h-[60px] h-14 resize-y text-zinc-100 p-2.5 focus-visible:ring-purple-800"
                             value={line.text}
                             onChange={(e) => updateDialogueLine(idx, 'text', e.target.value)}
                           />
                         </div>
-                        
+
                         <div className="flex flex-col gap-1 mt-1">
-                          <Button 
-                            variant="ghost" 
-                            size="icon" 
+                          <Button
+                            variant="ghost"
+                            size="icon"
                             onClick={() => duplicateDialogueLine(idx)}
                             className="h-8 w-8 text-zinc-500 hover:text-purple-400 hover:bg-zinc-800/40 rounded-md transition-all"
                             title="Duplicate row"
                           >
                             <Copy className="h-4 w-4" />
                           </Button>
-                          <Button 
-                            variant="ghost" 
-                            size="icon" 
+                          <Button
+                            variant="ghost"
+                            size="icon"
                             onClick={() => removeDialogueLine(idx)}
                             className="h-8 w-8 text-zinc-500 hover:text-red-400 hover:bg-zinc-800/40 rounded-md transition-all"
                             disabled={dialogueLines.length <= 1}
@@ -4643,14 +3042,15 @@ return (
                     ))}
                   </div>
 
-                  <div className="flex justify-between items-center pt-3.5 border-t border-zinc-900 mt-2">
+                  {preflight}
+                  <div className="flex flex-wrap gap-2 justify-between items-center pt-3.5 border-t border-zinc-900 mt-2">
                     <Button variant="outline" size="sm" onClick={addDialogueLine} className="bg-zinc-900 border-zinc-855 text-xs h-8 px-3 font-semibold">
                       <Plus className="h-3.5 w-3.5 mr-1" /> Add Speaker Row
                     </Button>
-                    <Button 
+                    <Button
                       id="dialogue-generate-btn"
-                      onClick={handleGenerateDialogue} 
-                      disabled={isGenerating || dialogueLines.length === 0 || isApiKeyMissing || rateLimitSeconds > 0}
+                      onClick={handleGenerate} disabled={unavailable||!!blocked||!dialogueLines.length||dialogueLines.some(line=>!line.text.trim()||!line.voiceId)}
+
                       className="btn-interactive-lift bg-purple-600 hover:bg-purple-700 text-white text-sm font-bold h-10 min-w-[150px]"
                     >
                       {isApiKeyMissing ? (
@@ -4705,21 +3105,6 @@ return (
                         </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs text-zinc-400 font-semibold">Model:</span>
-                      <Select value={selectedModelId} onValueChange={handleModelChange}>
-                        <SelectTrigger className="bg-zinc-900 border-zinc-800 text-xs h-8 px-2.5 min-w-[200px]">
-                          <SelectValue placeholder="Select Model" />
-                        </SelectTrigger>
-                        <SelectContent className="bg-zinc-900 border-zinc-800 text-zinc-200">
-                          {filteredModels.map(m => (
-                            <SelectItem key={m.model_id} value={m.model_id} className="text-xs">
-                              {m.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
                   </CardTitle>
                   {!zenMode && (
                     <CardDescription className="text-xs text-zinc-500 mt-1 leading-normal">
@@ -4734,16 +3119,16 @@ return (
                         {/* Record section */}
                         <div className="border border-zinc-855 rounded-lg p-5 bg-zinc-900/30 flex flex-col items-center justify-center text-center space-y-3.5 min-h-[150px]">
                           <span className="text-sm font-semibold text-zinc-300">Option 1: Record from Microphone</span>
-                          
+
                           {isRecording ? (
                             <div className="flex flex-col items-center space-y-2.5">
                               <div className="flex items-center gap-1.5 px-3 py-1.5 bg-red-950/30 border border-red-800/40 rounded-full text-red-400 text-xs animate-pulse font-mono">
                                 <span className="h-2 w-2 rounded-full bg-red-500 animate-ping" />
                                 Recording: {Math.floor(recordingTime / 60)}:{(recordingTime % 60).toString().padStart(2, '0')}
                               </div>
-                              <Button 
-                                variant="destructive" 
-                                size="sm" 
+                              <Button
+                                variant="destructive"
+                                size="sm"
                                 onClick={stopRecording}
                                 className="text-xs font-bold h-10 px-4 shadow-md"
                               >
@@ -4751,7 +3136,7 @@ return (
                               </Button>
                             </div>
                           ) : (
-                            <Button 
+                            <Button
                               onClick={startRecording}
                               className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold h-10 px-4 shadow-md transition-all active:translate-y-[1px]"
                             >
@@ -4761,23 +3146,23 @@ return (
                         </div>
 
                         {/* Upload section with Drag & Drop */}
-                        <div 
+                        <div
                           onDragOver={handleStsDragOver}
                           onDragLeave={handleStsDragLeave}
                           onDrop={handleStsDrop}
                           onClick={() => document.getElementById('sts-file-upload')?.click()}
                           className={`border rounded-lg p-5 flex flex-col items-center justify-center text-center space-y-3.5 min-h-[150px] relative cursor-pointer transition-all duration-200 ${
-                            isDraggingStsFile 
-                              ? 'border-purple-500 bg-purple-500/15 scale-[1.02] shadow-xl shadow-purple-500/20 ring-2 ring-purple-500/40' 
+                            isDraggingStsFile
+                              ? 'border-purple-500 bg-purple-500/15 scale-[1.02] shadow-xl shadow-purple-500/20 ring-2 ring-purple-500/40'
                               : 'border-zinc-850 bg-zinc-900/30 hover:border-purple-600/50 hover:bg-purple-950/20 group'
                           }`}
                         >
-                          <input 
-                            type="file" 
-                            id="sts-file-upload" 
-                            accept="audio/*" 
-                            onChange={handleStsFileChange} 
-                            className="hidden" 
+                          <input
+                            type="file"
+                            id="sts-file-upload"
+                            accept="audio/*"
+                            onChange={handleStsFileChange}
+                            className="hidden"
                           />
 
                           {isDraggingStsFile ? (
@@ -4821,9 +3206,9 @@ return (
                                 </span>
                               )}
                             </div>
-                            <Button 
-                              variant="link" 
-                              size="sm" 
+                            <Button
+                              variant="link"
+                              size="sm"
                               onClick={handleClearStsSource}
                               className="h-auto p-0 text-red-400 hover:text-red-300 text-xs font-semibold shrink-0"
                             >
@@ -4838,24 +3223,24 @@ return (
                     /* Batch Mode UI */
                     <div className="space-y-4">
                       {/* Batch Dropzone */}
-                      <div 
+                      <div
                         onDragOver={handleStsDragOver}
                         onDragLeave={handleStsDragLeave}
                         onDrop={handleStsDrop}
                         onClick={() => document.getElementById('sts-batch-file-upload')?.click()}
                         className={`border rounded-lg p-5 flex flex-col items-center justify-center text-center space-y-2.5 min-h-[130px] relative cursor-pointer transition-all duration-200 ${
-                          isDraggingStsFile 
-                            ? 'border-purple-500 bg-purple-500/15 scale-[1.01] ring-2 ring-purple-500/40' 
+                          isDraggingStsFile
+                            ? 'border-purple-500 bg-purple-500/15 scale-[1.01] ring-2 ring-purple-500/40'
                             : 'border-zinc-850 bg-zinc-900/30 hover:border-purple-600/50 hover:bg-purple-950/20 group'
                         }`}
                       >
-                        <input 
-                          type="file" 
-                          id="sts-batch-file-upload" 
-                          accept="audio/*" 
-                          multiple 
-                          onChange={handleStsBatchFileChange} 
-                          className="hidden" 
+                        <input
+                          type="file"
+                          id="sts-batch-file-upload"
+                          accept="audio/*"
+                          multiple
+                          onChange={handleStsBatchFileChange}
+                          className="hidden"
                         />
                         <div className="p-2.5 rounded-full bg-zinc-800/80 group-hover:bg-purple-900/40 group-hover:text-purple-400 text-zinc-400 transition-colors">
                           <FolderOpen className="h-5 w-5" />
@@ -4874,9 +3259,9 @@ return (
                           {/* Batch Controls Header */}
                           <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-zinc-900/60 border border-zinc-850 rounded-lg">
                             <div className="flex items-center gap-3">
-                              <Button 
-                                variant="ghost" 
-                                size="sm" 
+                              <Button
+                                variant="ghost"
+                                size="sm"
                                 onClick={() => handleToggleSelectAllZip(!stsBatchItems.every(it => it.selectedForZip))}
                                 className="h-7 px-2 text-xs font-semibold text-zinc-400 hover:text-white gap-1.5"
                               >
@@ -4932,12 +3317,12 @@ return (
                                   onClick={handleSkipCurrentBatchItem}
                                   className="h-6 px-2 text-[10px] bg-purple-900/40 border-purple-700/50 text-purple-200 hover:bg-purple-800"
                                 >
-                                  <SkipForward className="h-3 w-3 mr-1" /> Skip File
+                                  <SkipForward className="h-3 w-3 mr-1" /> Stop after file
                                 </Button>
                               </div>
                               <div className="h-1.5 w-full bg-zinc-900 rounded-full overflow-hidden">
-                                <div 
-                                  className="h-full bg-purple-500 transition-all duration-300" 
+                                <div
+                                  className="h-full bg-purple-500 transition-all duration-300"
                                   style={{ width: `${((currentBatchIndex + 1) / stsBatchItems.length) * 100}%` }}
                                 />
                               </div>
@@ -5054,7 +3439,7 @@ return (
                                         <Button
                                           size="sm"
                                           variant="outline"
-                                          disabled={regeneratingItemId === item.id || isProcessingBatch}
+                                          disabled={unavailable||!!configIssue}
                                           onClick={() => handleRegenerateBatchItem(item.id)}
                                           className="h-6 px-2 text-[10px] bg-zinc-900 border-zinc-750 text-zinc-300 hover:text-purple-300"
                                           title="Regenerate single file"
@@ -5109,7 +3494,7 @@ return (
                                         <span>Result: {item.result.voiceName}</span>
                                         <a
                                           href={item.result.audioUrl}
-                                          download={getV2vDownloadName(item.fileName)}
+                                          download={item.result.filename}
                                           className="text-purple-400 hover:underline flex items-center gap-0.5"
                                         >
                                           <Download className="h-2.5 w-2.5" /> Save
@@ -5131,29 +3516,14 @@ return (
                       )}
                     </div>
                   )}
-
+                  <p className="text-xs text-zinc-400">ElevenLabs bills for audio duration. Exact credits unknown.</p>
                   <div className="pt-3.5 border-t border-zinc-900 flex flex-col sm:flex-row justify-between items-center gap-3.5 mt-2">
                     <div className="flex flex-wrap items-center gap-4">
-                      <div className="flex items-center gap-2">
-                        <Label className="text-xs font-semibold text-zinc-300">Model:</Label>
-                        <Select value={selectedModelId} onValueChange={handleModelChange}>
-                          <SelectTrigger className="bg-zinc-900 border-zinc-800 text-xs h-8 px-2.5 min-w-[200px]">
-                            <SelectValue placeholder="Select STS Model" />
-                          </SelectTrigger>
-                          <SelectContent className="bg-zinc-900 border-zinc-800 text-zinc-200">
-                            {filteredModels.map(m => (
-                              <SelectItem key={m.model_id} value={m.model_id} className="text-xs">
-                                {m.name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
 
                       <div className="flex items-center gap-2.5">
-                        <Switch 
+                        <Switch
                           id="noise-switch"
-                          checked={removeBackgroundNoise} 
+                          checked={removeBackgroundNoise}
                           onCheckedChange={setRemoveBackgroundNoise}
                         />
                         <Label htmlFor="noise-switch" className="text-xs text-zinc-400 cursor-pointer select-none font-medium">
@@ -5163,8 +3533,8 @@ return (
                     </div>
 
                     {stsMode === 'single' ? (
-                      <Button 
-                        disabled={isConvertingSTS || !stsSourceAudioBase64 || !selectedVoiceId || isApiKeyMissing}
+                      <Button
+                        id="voice2voice-generate-btn" disabled={unavailable||!!configIssue||!stsSourceAudioBase64||isRecording}
                         onClick={handleGenerateSTS}
                         className="btn-interactive-lift bg-purple-600 hover:bg-purple-700 text-white font-bold text-sm rounded-md min-w-[180px] h-10 w-full sm:w-auto"
                       >
@@ -5187,8 +3557,8 @@ return (
                         )}
                       </Button>
                     ) : (
-                      <Button 
-                        disabled={isProcessingBatch || stsBatchItems.length === 0 || !selectedVoiceId || isApiKeyMissing}
+                      <Button
+                        disabled={unavailable||!!configIssue||!stsBatchItems.some(t=>t.status!=='success')}
                         onClick={handleProcessBatch}
                         className="btn-interactive-lift bg-purple-600 hover:bg-purple-700 text-white font-bold text-sm rounded-md min-w-[200px] h-10 w-full sm:w-auto"
                       >
@@ -5213,7 +3583,7 @@ return (
             )}
 
             {/* Current result feedback */}
-            {currentResult && (
+            {currentResult && currentResult.type===(isDialogue?'dialogue':isSts?'sts':activeTab==='expressive'?'tts':'') && (
               <Card className="border-purple-900/40 bg-zinc-950/80 shadow-md overflow-hidden">
                 <CardHeader className="py-3 flex flex-row items-center justify-between border-b border-zinc-900">
                   <div className="flex items-center gap-2">
@@ -5234,7 +3604,7 @@ return (
                   </div>
                 </CardHeader>
 
-                <CardContent className="py-4 space-y-4">
+                <CardContent className="py-4 space-y-4">                  <Timings item={currentResult}/>
                   {currentResult.type === 'sts' ? (
                     /* Voice-to-Voice A/B Comparison View */
                     <div className="space-y-3">
@@ -5291,9 +3661,9 @@ return (
                               {currentResult.voiceName}
                             </span>
                           </div>
-                          <Button 
-                            size="sm" 
-                            variant="outline" 
+                          <Button
+                            size="sm"
+                            variant="outline"
                             onClick={() => triggerBrowserDownload(currentResult.filename, currentResult.audioUrl)}
                             className="bg-zinc-900 border-zinc-750 hover:bg-purple-900/40 text-purple-300 text-xs font-semibold h-7 px-2.5 gap-1"
                           >
@@ -5344,7 +3714,7 @@ return (
                                     size="sm"
                                     variant="outline"
                                     onClick={() => {
-                                      setSeed(take.seed.toString());
+                                      setSeed(String(take.seed));
                                       setIsSeedLocked(true);
                                       toast.success(`Seed ${take.seed} locked for future generations!`);
                                     }}
@@ -5393,9 +3763,9 @@ return (
                       {/* Audio Controls */}
                       <div className="flex flex-col sm:flex-row items-center gap-3 bg-zinc-900/60 border border-zinc-800 rounded-lg p-3">
                         <audio src={currentResult.audioUrl} controls className="w-full h-8" onPlay={e => handleGlobalAudioPlay(e.currentTarget)} />
-                        <Button 
-                          size="sm" 
-                          variant="outline" 
+                        <Button
+                          size="sm"
+                          variant="outline"
                           onClick={() => triggerBrowserDownload(currentResult.filename, currentResult.audioUrl)}
                           className="bg-zinc-950 border-zinc-800 hover:bg-zinc-800 text-xs font-semibold shrink-0 h-8 gap-1"
                         >
@@ -5414,12 +3784,12 @@ return (
                     </div>
                     <div className="bg-zinc-900/40 border border-zinc-900 rounded p-2 text-center">
                       <div className="text-[9px] uppercase tracking-wider text-zinc-500 font-bold">
-                        {currentResult.type === 'sts' ? 'Noise Removal' : 'Characters Cost'}
+                        {currentResult.type === 'sts' ? 'Noise Removal' : 'Reported credits'}
                       </div>
                       <div className="text-xs font-semibold text-zinc-300 mt-0.5">
-                        {currentResult.type === 'sts' 
+                        {currentResult.type === 'sts'
                           ? (removeBackgroundNoise ? 'Enabled' : 'Disabled')
-                          : (currentResult.characterCost !== null ? `${currentResult.characterCost} chars` : 'N/A')}
+                          : (currentResult.characterCost !== null ? `${currentResult.characterCost} credits` : 'N/A')}
                       </div>
                     </div>
                     <div className="bg-zinc-900/40 border border-zinc-900 rounded p-2 text-center">
@@ -5445,7 +3815,7 @@ return (
                                   className="h-4 w-4 text-zinc-500 hover:text-purple-300 p-0 ml-0.5"
                                   title="Lock & use this seed for next generations"
                                   onClick={() => {
-                                    setSeed(currentResult.seed.toString());
+                                    setSeed(String(currentResult.seed));
                                     setIsSeedLocked(true);
                                     toast.success(`Seed ${currentResult.seed} locked!`);
                                   }}
@@ -5462,7 +3832,6 @@ return (
               </Card>
             )}
           </div>
-        )}
 
         {/* FULL WIDTH - Tab: Assembly */}
         {activeTab === 'assembly' && (
@@ -5484,13 +3853,13 @@ return (
                     <CardTitle className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
                       Available Speech Clips ({filteredAvailableClips.length})
                     </CardTitle>
-                    <Button 
-                      variant="ghost" 
-                      size="sm" 
+                    <Button
+                      variant="ghost"
+                      size="sm"
                       onClick={() => setShowStarredClipsOnly(prev => !prev)}
                       className={`h-7 px-2.5 text-xs font-semibold rounded-md transition-all gap-1.5 ${
-                        showStarredClipsOnly 
-                          ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20 hover:bg-yellow-500/20' 
+                        showStarredClipsOnly
+                          ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20 hover:bg-yellow-500/20'
                           : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40 border border-transparent'
                       }`}
                     >
@@ -5502,21 +3871,21 @@ return (
                     <ScrollArea className="h-[480px]">
                       {filteredAvailableClips.length === 0 ? (
                         <div className="p-8 text-center text-xs text-zinc-650">
-                          {showStarredClipsOnly 
-                            ? 'No starred speech clips in this project workspace.' 
+                          {showStarredClipsOnly
+                            ? 'No starred speech clips in this project workspace.'
                             : 'No audio recordings available in this project workspace. Generate some speech first.'}
                         </div>
                       ) : (
                         <div className="divide-y divide-zinc-900/60">
                           {filteredAvailableClips.map((item) => (
                             <div key={item.id} className="p-3.5 px-4 hover:bg-zinc-900/40 flex items-center justify-between gap-3 text-xs">
-                              <Button 
-                                variant="ghost" 
-                                size="icon" 
+                              <Button
+                                variant="ghost"
+                                size="icon"
                                 onClick={() => toggleStarredTake(item.id)}
                                 className={`h-7 w-7 transition-colors rounded-md shrink-0 p-0 ${
-                                  starredTakeIds.includes(item.id) 
-                                    ? 'text-yellow-400 hover:text-yellow-300' 
+                                  starredTakeIds.includes(item.id)
+                                    ? 'text-yellow-400 hover:text-yellow-300'
                                     : 'text-zinc-500 hover:text-yellow-400 hover:bg-zinc-900/60'
                                 }`}
                                 title={starredTakeIds.includes(item.id) ? "Unstar take" : "Star take"}
@@ -5568,6 +3937,13 @@ return (
                     )}
                   </CardHeader>
                   <CardContent className="p-0">
+                    <div className="flex flex-wrap gap-2 p-3 items-center text-xs text-zinc-400">
+                      {project ? <>
+                        <Button size="sm" variant="outline" disabled={assemblyQueue.some(i=>i.projectId!==project.id)} onClick={saveSequence}>Save sequence</Button>
+                        <Button size="sm" variant="outline" disabled={!project.assembly?.ids.length} onClick={openSequence}>Open saved</Button>
+                        {assemblyQueue.some(i=>i.projectId!==project.id)?'Use clips from the same project to save.':'Included in your project ZIP after saving.'}
+                      </>:'Select a project to save the sequence and pause with its clips.'}
+                    </div>
                     <ScrollArea className="h-[360px] border-b border-zinc-900">
                       {assemblyQueue.length === 0 ? (
                         <div className="p-12 text-center text-xs text-zinc-600 flex flex-col items-center justify-center gap-2">
@@ -5643,11 +4019,11 @@ return (
                           <span className="text-zinc-300 font-semibold text-[13px]">Silence Pause Gap between clips</span>
                           <span className="text-zinc-200 font-mono font-medium bg-zinc-900/60 px-1.5 py-0.5 rounded border border-zinc-800/40">{assemblyPauseMs} ms</span>
                         </div>
-                        <Slider 
-                          value={[assemblyPauseMs]} 
-                          onValueChange={(val) => setAssemblyPauseMs(val[0])} 
-                          max={5000} 
-                          min={0} 
+                        <Slider
+                          aria-label="Pause between clips" value={[assemblyPauseMs]}
+                          onValueChange={(val) => setAssemblyPauseMs(val[0])}
+                          max={5000}
+                          min={0}
                           step={100}
                           className="[&>.relative>.bg-primary]:bg-purple-500 mt-1"
                         />
@@ -5688,73 +4064,26 @@ return (
         {/* FULL WIDTH - Tab: History */}
         {activeTab === 'history' && (
           <div className="col-span-1 @4xl:col-span-12 space-y-4 min-w-0">
-            <div className="flex justify-between items-center">
-              <div>
-                <h2 className="text-lg font-bold text-zinc-200">Local History Log</h2>
-                {!zenMode && (
-                  <p className="text-xs text-zinc-500 mt-0.5">
-                    Stored in browser IndexedDB. Capped at 500 items (with Smart Pruning & TTL).
-                  </p>
-                )}
-              </div>
-              <Button 
-                variant="destructive" 
-                size="sm" 
-                onClick={handleClearServerCache}
-                className="text-xs font-bold h-10 px-4 shadow-md transition-all active:translate-y-[1px]"
-                disabled={historyItems.length === 0}
-              >
-                <Trash className="h-3.5 w-3.5 mr-1" /> {isHosted ? 'Clear History Log' : 'Clear Cache Folder'}
-              </Button>
+            <div className="flex flex-wrap items-center gap-2 justify-between">
+              <h2 className="text-lg font-semibold">History · {matchedHistory.length} recordings</h2>
+              <Input aria-label="Search history" value={historySearch} onChange={e=>{setHistorySearch(e.target.value);setHistoryLimit(24)}} placeholder="Search text, voice, model or request ID" className="max-w-sm"/>
             </div>
-
-            {/* Local Storage Indicator Banner */}
-            {!zenMode && (
-              <div className="bg-zinc-950/80 border border-zinc-850 rounded-lg p-5 space-y-2.5 text-xs shadow-sm">
-                <div className="flex items-center gap-2 text-zinc-200 font-semibold text-sm">
-                  <span className="text-purple-400">🔒</span> Strictly Local Offline History
-                </div>
-                <p className="text-zinc-450 leading-relaxed text-xs">
-                  {isHosted ? (
-                    <span>
-                      All generated audio files are saved directly in your browser&apos;s sandboxed database (<code className="text-purple-400">IndexedDB</code>). Your history metadata and voice files are stored 100% locally on your machine and never uploaded to any hosting server or database.
-                    </span>
-                  ) : (
-                    <span>
-                      All generated audio files are saved directly to your local hard drive in the folder below. Your history metadata and voice files are stored 100% locally on your machine (browser <code className="text-purple-400">IndexedDB</code> and server filesystem) and never uploaded to any external server or database.
-                    </span>
-                  )}
-                </p>
-                <div className="flex flex-col gap-1.5 pt-1 font-mono text-[11px]">
-                  <div className="flex items-center gap-1.5 text-zinc-500">
-                    <span className="text-zinc-400 font-semibold">Local Storage Path:</span>
-                    <span className="text-purple-400 select-all">
-                      {isHosted ? 'Browser Sandboxed Database (IndexedDB)' : storagePath}
-                    </span>
-                  </div>
-                  <div className="text-zinc-500">
-                    <span className="text-zinc-400 font-semibold">Cache Policy:</span> Capped at <span className="text-zinc-300 font-bold">500 files</span>. Unstarred/unassigned files older than <span className="text-zinc-300 font-bold">30 days</span> are auto-purged. Favorites are protected.
-                  </div>
-                  <div className="text-zinc-500">
-                    <span className="text-zinc-400 font-semibold">Local Disk Usage:</span> <span className="text-purple-400 font-bold">{((historyItems.reduce((acc, item) => acc + (item.sizeBytes || 0), 0)) / (1024 * 1024)).toFixed(2)} MB</span>
-                  </div>
-                </div>
-              </div>
-            )}
+            <p className="text-xs text-zinc-400">Saved in this browser. Export a ZIP before changing devices or clearing site data.</p>
+            {matchedHistory.length===0&&displayedHistory.length>0&&<p>No recordings matched your search.</p>}
 
             {displayedHistory.length === 0 ? (
               <div className="flex flex-col items-center justify-center p-12 border border-zinc-850 rounded-lg bg-zinc-900/20 text-center gap-2">
                 <FileAudio className="h-8 w-8 text-zinc-650" />
                 <div className="text-sm font-semibold text-zinc-450">No Generations Yet</div>
                 <div className="text-xs text-zinc-600 max-w-[280px]">
-                  {activeProjectId 
+                  {activeProjectId
                     ? 'No generations inside this project yet. Switch to another project or generate some audio.'
                     : 'Generate some speech, dialogue, or stitched chunks to see them appear in your local history logs.'}
                 </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {groupHistoryItems(displayedHistory).map((group) => {
+                {historyGroups.slice(0,historyLimit).map((group) => {
                   if (!group.isGroup) {
                     const item = group.items[0];
                     return (
@@ -5770,22 +4099,22 @@ return (
                             <span className="text-[9px] font-mono text-zinc-500">
                               {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                             </span>
-                            <Button 
-                              variant="ghost" 
-                              size="icon" 
+                            <Button
+                              variant="ghost"
+                              size="icon"
                               onClick={() => toggleStarredTake(item.id)}
                               className={`h-5 w-5 transition-colors rounded ${
-                                starredTakeIds.includes(item.id) 
-                                  ? 'text-yellow-400 hover:text-yellow-300' 
+                                starredTakeIds.includes(item.id)
+                                  ? 'text-yellow-400 hover:text-yellow-300'
                                   : 'text-zinc-500 hover:text-yellow-400 hover:bg-zinc-900/60'
                               }`}
                               title={starredTakeIds.includes(item.id) ? "Unstar take" : "Star take"}
                             >
                               <Star className={`h-3 w-3 ${starredTakeIds.includes(item.id) ? 'fill-yellow-400' : ''}`} />
                             </Button>
-                            <Button 
-                              variant="ghost" 
-                              size="icon" 
+                            <Button
+                              variant="ghost"
+                              size="icon"
                               onClick={() => handleDeleteHistoryItem(item.id)}
                               className="h-5 w-5 text-zinc-500 hover:text-red-400 hover:bg-zinc-900/60 transition-colors rounded"
                               title="Delete generation take"
@@ -5794,7 +4123,7 @@ return (
                             </Button>
                           </div>
                         </CardHeader>
-                        
+
                         <CardContent className="py-3 space-y-3">
                           <div className="text-xs text-zinc-300 leading-relaxed line-clamp-3 bg-zinc-900/30 border border-zinc-900 p-2 rounded relative group/text pr-8">
                             <div>{item.text}</div>
@@ -5837,58 +4166,26 @@ return (
                           </div>
 
                           {/* Playback or delete feedback */}
-                          {item.type === 'sts-batch' ? (
-                            <div className="space-y-2 pt-1">
-                              <div className="flex justify-between items-center text-xs">
-                                <span className="font-semibold text-purple-300">
-                                  Batch Files ({item.batchItems?.length || 0})
-                                </span>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => handleDownloadHistoryBatchZip(item)}
-                                  className="h-6 px-2 text-[10px] bg-purple-950/40 border-purple-800/40 text-purple-300 hover:bg-purple-900/60 gap-1"
-                                >
-                                  <FolderArchive className="h-3 w-3" /> Download ZIP
-                                </Button>
-                              </div>
-                              <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
-                                {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-                                {item.batchItems?.map((b: any) => (
-                                  <div key={b.id} className="p-1.5 bg-zinc-900/60 rounded border border-zinc-850 text-xs flex justify-between items-center gap-2">
-                                    <span className="truncate text-zinc-300 font-mono text-[10px] max-w-[140px]">{b.originalName}</span>
-                                    <audio src={b.audioUrl} controls className="h-6 w-36 shrink-0" onPlay={e => handleGlobalAudioPlay(e.currentTarget)} />
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          ) : item.existsOnServer ? (
-                            <div className="flex items-center gap-2 bg-zinc-900/40 border border-zinc-800 rounded p-2">
-                              <audio src={item.audioUrl} controls className="h-6 w-full text-[10px]" onPlay={e => handleGlobalAudioPlay(e.currentTarget)} />
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1.5 p-2 bg-red-950/15 border border-red-900/20 text-red-400 rounded text-xs">
-                              <AlertTriangle className="h-3.5 w-3.5 text-red-500 shrink-0" />
-                              <span>File auto-purged from disk (exceeded 300 files limit).</span>
-                            </div>
-                          )}
+                          {item.type==='sts-batch'?<p className="text-sm text-amber-400">Legacy batch · {item.batchItems?.length} filenames. The previous version saved temporary links only. Check your downloaded ZIP.</p>:
+                            <LocalPlayer item={item} onPlay={handleGlobalAudioPlay}/>}
+
                         </CardContent>
 
                         <div className="flex justify-between items-center p-3 border-t border-zinc-900 bg-zinc-950/80 rounded-b-lg">
-                          <Button 
-                            variant="ghost" 
-                            size="sm" 
+                          <Button
+                            variant="ghost"
+                            size="sm"
                             onClick={() => replicateSettings(item)}
                             className="text-[10px] h-7 px-2 hover:bg-zinc-800 text-purple-400 hover:text-purple-300 font-semibold"
                           >
                             <RefreshCw className="h-3 w-3 mr-1" /> Replicate Settings
                           </Button>
 
-                          {item.existsOnServer && (
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
-                              onClick={() => triggerBrowserDownload(item.filename, item.audioUrl)}
+                          {item.type!=='sts-batch' && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => downloadTake(item)}
                               className="text-[10px] h-7 px-2 hover:bg-zinc-800 text-zinc-300 hover:text-white"
                             >
                               <Download className="h-3 w-3 mr-1" /> Download
@@ -5910,18 +4207,18 @@ return (
                             </span>
                           </div>
                           <div className="flex items-center gap-2.5">
-                            <Button 
-                              variant="outline" 
-                              size="sm" 
+                            <Button
+                              variant="outline"
+                              size="sm"
                               onClick={() => handleClearRejects(group)}
                               className="h-6 px-2 text-[10px] border-zinc-800 hover:bg-zinc-900 hover:text-green-400 bg-zinc-900/40"
                               title="Keep only selected best take and delete others"
                             >
                               ⭐ Keep Best Take Only
                             </Button>
-                            <Button 
-                              variant="ghost" 
-                              size="icon" 
+                            <Button
+                              variant="ghost"
+                              size="icon"
                               onClick={() => handleDeleteHistoryGroup(group)}
                               className="h-6 w-6 text-zinc-500 hover:text-red-400"
                               title="Delete all takes in group"
@@ -5930,7 +4227,7 @@ return (
                             </Button>
                           </div>
                         </CardHeader>
-                        
+
                         <CardContent className="py-4 space-y-4">
                           <div className="text-xs text-zinc-300 leading-relaxed bg-zinc-900/30 border border-zinc-900 p-2.5 rounded relative pr-8">
                             <div>{group.text}</div>
@@ -5949,8 +4246,8 @@ return (
                             {group.items.map((take: HistoryItem) => {
                               const isSelected = selectedKeepId === take.id;
                               return (
-                                <div 
-                                  key={take.id} 
+                                <div
+                                  key={take.id}
                                   className={`p-3 rounded-lg border transition-all duration-200 ${isSelected ? 'border-purple-800 bg-purple-950/10' : 'border-zinc-900 bg-zinc-950/60'}`}
                                 >
                                   <div className="flex justify-between items-center mb-2">
@@ -5964,27 +4261,27 @@ return (
                                       <Button
                                         variant="ghost"
                                         size="sm"
-                                        onClick={() => handleSelectBestTake(group.groupId, take.id, group.items)}
+                                        onClick={() => handleSelectBestTake(group.groupId, take.id)}
                                         className={`h-5 px-1.5 text-[9px] font-medium rounded ${isSelected ? 'text-green-400 hover:text-green-300 bg-green-950/20' : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-900'}`}
                                       >
                                         {isSelected ? '⭐ Best Selected' : 'Mark Best'}
                                       </Button>
-                                      <Button 
-                                        variant="ghost" 
-                                        size="icon" 
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
                                         onClick={() => toggleStarredTake(take.id)}
                                         className={`h-5 w-5 transition-colors rounded ${
-                                          starredTakeIds.includes(take.id) 
-                                            ? 'text-yellow-400 hover:text-yellow-300' 
+                                          starredTakeIds.includes(take.id)
+                                            ? 'text-yellow-400 hover:text-yellow-300'
                                             : 'text-zinc-500 hover:text-yellow-400 hover:bg-zinc-900/60'
                                         }`}
                                         title={starredTakeIds.includes(take.id) ? "Unstar take" : "Star take"}
                                       >
                                         <Star className={`h-3 w-3 ${starredTakeIds.includes(take.id) ? 'fill-yellow-400' : ''}`} />
                                       </Button>
-                                      <Button 
-                                        variant="ghost" 
-                                        size="icon" 
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
                                         onClick={() => handleDeleteHistoryItem(take.id)}
                                         className="h-5 w-5 text-zinc-500 hover:text-red-400"
                                         title="Delete this take only"
@@ -5995,7 +4292,7 @@ return (
                                   </div>
 
                                   <div className="flex items-center gap-3">
-                                    <audio src={take.audioUrl} controls className="h-6 w-full text-[10px] bg-zinc-900 rounded" />
+                                    <LocalPlayer item={take} onPlay={handleGlobalAudioPlay}/>
                                   </div>
 
                                   <div className="flex justify-between items-center text-[9px] text-zinc-600 mt-2 pt-1.5 border-t border-zinc-900/60">
@@ -6003,7 +4300,7 @@ return (
                                     <div>Cost: {take.characterCost} chars</div>
                                     <div className="flex gap-2">
                                       <button onClick={() => replicateSettings(take)} className="text-purple-400 hover:text-purple-300 font-semibold">Replicate</button>
-                                      <button onClick={() => triggerBrowserDownload(take.filename, take.audioUrl)} className="text-zinc-400 hover:text-white font-semibold">Download</button>
+                                      <button onClick={() => downloadTake(take)} className="text-zinc-400 hover:text-white font-semibold">Download</button>
                                     </div>
                                   </div>
                                 </div>
@@ -6016,7 +4313,7 @@ return (
                   }
                 })}
               </div>
-            )}
+            )}            {historyGroups.length>historyLimit&&<Button variant="outline" onClick={()=>setHistoryLimit(n=>n+24)}>Show more</Button>}
           </div>
         )}
 
@@ -6031,9 +4328,9 @@ return (
                 <FolderOpen className="h-4 w-4 text-purple-400" />
                 Create New Project
               </CardTitle>
-              <Button 
-                variant="ghost" 
-                size="icon" 
+              <Button
+                variant="ghost"
+                size="icon"
                 onClick={() => setIsCreateProjOpen(false)}
                 className="h-6 w-6 text-zinc-400 hover:text-white"
               >
@@ -6043,9 +4340,9 @@ return (
             <CardContent className="space-y-4 pt-4">
               <div className="space-y-1.5">
                 <Label htmlFor="proj-name" className="text-xs text-zinc-400">Project Name *</Label>
-                <Input 
-                  id="proj-name" 
-                  placeholder="e.g. Audiobook Vol. 1" 
+                <Input
+                  id="proj-name"
+                  placeholder="e.g. Audiobook Vol. 1"
                   value={newProjName}
                   onChange={(e) => setNewProjName(e.target.value)}
                   className="bg-zinc-900 border-zinc-800 text-xs h-9"
@@ -6053,25 +4350,25 @@ return (
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="proj-desc" className="text-xs text-zinc-400">Description (Optional)</Label>
-                <Input 
-                  id="proj-desc" 
-                  placeholder="e.g. Chapter 1 narration with standard narrator voice" 
+                <Input
+                  id="proj-desc"
+                  placeholder="e.g. Chapter 1 narration with standard narrator voice"
                   value={newProjDesc}
                   onChange={(e) => setNewProjDesc(e.target.value)}
                   className="bg-zinc-900 border-zinc-800 text-xs h-9"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2 border-t border-zinc-900">
-                <Button 
-                  variant="outline" 
-                  size="sm" 
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => setIsCreateProjOpen(false)}
                   className="text-xs border-zinc-800 text-zinc-400 hover:text-white"
                 >
                   Cancel
                 </Button>
-                <Button 
-                  size="sm" 
+                <Button
+                  size="sm"
                   onClick={() => {
                     if (!newProjName.trim()) {
                       toast.error('Please enter a project name');
@@ -6097,31 +4394,32 @@ return (
             <CardHeader className="pb-3 border-b border-zinc-900">
               <CardTitle className="text-sm font-semibold flex items-center gap-1.5 text-red-400">
                 <AlertCircle className="h-4 w-4" />
-                Ошибка авторизации (401)
+                Key rejected by ElevenLabs
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 pt-4">
               <div className="text-xs text-zinc-300 leading-relaxed">
-                Похоже, ваш ключ больше не действителен (возможно, он был отозван или удален). Пожалуйста, введите новый валидный ключ ElevenLabs.
+                Check your key. Only enter it if you trust this server. It sends requests to ElevenLabs.
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="new-auth-key" className="text-xs text-zinc-400">Новый API Ключ</Label>
-                <Input 
-                  id="new-auth-key" 
-                  type="password"
-                  placeholder="sk_..." 
+                <Label htmlFor="new-auth-key">New API key</Label>
+                <Input
+                  id="new-auth-key"
+                  type="password" autoComplete="off"
+                  placeholder="sk_..."
                   value={authModalKey}
                   onChange={(e) => setAuthModalKey(e.target.value)}
                   className="bg-zinc-900 border-zinc-800 text-xs h-9 font-mono focus-visible:ring-red-900/50"
                 />
               </div>
               <div className="flex justify-end pt-2">
-                <Button 
-                  size="sm" 
+                <Button variant="outline" onClick={()=>{setShowAuthModal(false);setAuthModalKey("")}}>Cancel</Button>
+                <Button
+                  size="sm"
                   disabled={isSavingKey || !authModalKey.trim()}
                   onClick={async () => {
                     setIsSavingKey(true);
-                    await setKey(authModalKey.trim());
+                    if(!(await setKey(authModalKey.trim()))){setAuthModalKey("");setIsSavingKey(false);return}
                     setIsSavingKey(false);
                     setShowAuthModal(false);
                     setAuthModalKey('');
@@ -6130,7 +4428,7 @@ return (
                   className="bg-red-900 hover:bg-red-800 text-white text-xs font-semibold px-6"
                 >
                   {isSavingKey ? <Loader2 className="h-3 w-3 mr-2 animate-spin" /> : null}
-                  Сохранить и продолжить
+                  Save key
                 </Button>
               </div>
             </CardContent>
@@ -6141,4 +4439,3 @@ return (
     </div>
   );
 }
-

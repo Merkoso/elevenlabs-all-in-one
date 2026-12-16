@@ -68,7 +68,7 @@ export default function Page() {
         if (!audio.isPlaying) {
           audioRef.current
             .play()
-            .catch((err) => console.error("Error playing audio:", err));
+            .catch(() => toast.error("Audio playback failed"));
         }
       }
     },
@@ -79,8 +79,6 @@ export default function Page() {
     (selectedFile: File | null) => {
       if (!selectedFile) return;
 
-      if (audio.url) URL.revokeObjectURL(audio.url);
-
       const newUrl = URL.createObjectURL(selectedFile);
       setAudio((prev) => ({
         ...prev,
@@ -88,7 +86,7 @@ export default function Page() {
         url: newUrl,
       }));
     },
-    [audio.url]
+    []
   );
 
   const handleTranscribe = useCallback(async () => {
@@ -146,19 +144,14 @@ export default function Page() {
         toast.error(result.error || "Failed to transcribe audio");
         setTranscription((prev) => ({ ...prev, isProcessing: false }));
       }
-    } catch (error) {
-      console.error("Transcription error:", error);
-      toast.error("An error occurred during transcription");
+    } catch {
+      toast.error("Transcription status unknown. Check your account before submitting again.");
       setTranscription((prev) => ({ ...prev, isProcessing: false }));
     }
   }, [audio.file, transcriptionOptions]);
 
   const resetToUpload = useCallback(() => {
     setViewState("upload");
-
-    if (audio.url) {
-      URL.revokeObjectURL(audio.url);
-    }
 
     setAudio({
       file: null,
@@ -172,7 +165,7 @@ export default function Page() {
       wordGroups: [],
       isProcessing: false,
     });
-  }, [audio.url]);
+  }, []);
 
   useEffect(() => {
     return () => {
