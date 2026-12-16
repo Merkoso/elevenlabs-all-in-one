@@ -55,6 +55,7 @@ export async function generateSpeechWorkbench(
 
   try {
     const isV3 = request.modelId === 'eleven_v3';
+    const isV4 = request.modelId === 'eleven_v4' || request.modelId === 'eleven_v4_turbo';
     const isTimestamps = !!request.withTimestamps;
 
     // Base URL selection
@@ -73,9 +74,8 @@ export async function generateSpeechWorkbench(
       voice_settings: {
         stability: request.stability,
         similarity_boost: request.similarityBoost,
-        style: request.style,
-        use_speaker_boost: request.useSpeakerBoost,
-        speed: request.speed,
+        ...(!isV4 ? { style: request.style, use_speaker_boost: request.useSpeakerBoost } : {}),
+        ...(!isV3 && !isV4 ? { speed: request.speed } : {}),
       },
       seed: request.seed !== undefined && request.seed !== null ? Number(request.seed) : undefined,
       apply_text_normalization: request.applyTextNormalization || 'auto',
