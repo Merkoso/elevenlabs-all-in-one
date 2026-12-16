@@ -35,7 +35,7 @@ export async function getModels(): Promise<Result<ElevenLabsModel[]>> {
       can_do_voice_conversion: m.canDoVoiceConversion ?? m.canDoSpeechToSpeech ?? (typeof m.modelId === 'string' && (m.modelId.includes('sts') || m.modelId.includes('speech_to_speech'))) ?? false,
       can_use_style: m.canUseStyle ?? false,
       can_use_speaker_boost: m.canUseSpeakerBoost ?? false,
-      max_characters_per_request: m.maxCharactersPerRequest ?? 5000,
+      max_characters_per_request: m.maximumTextLengthPerRequest ?? m.maxCharactersPerRequest ?? undefined,
       languages: (m.languages as Array<{ languageId: string; name: string }> | undefined)?.map((l) => ({
         language_id: l.languageId,
         name: l.name,
